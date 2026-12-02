@@ -70,7 +70,7 @@ namespace scan_planner
     bspline_optimizer_rebound_->setParam(node_);
     bspline_optimizer_rebound_->setEnvironment(grid_map_);
     bspline_optimizer_rebound_->a_star_.reset(new AStar);
-    bspline_optimizer_rebound_->a_star_->initGridMap(grid_map_, Eigen::Vector3i(100, 100, 100));
+    bspline_optimizer_rebound_->a_star_->initGridMap(grid_map_, Eigen::Vector3i(200, 200, 100));
 
     visualization_ = vis;
   }
@@ -106,11 +106,23 @@ namespace scan_planner
     vector<Eigen::Vector3d> point_set, start_end_derivatives;
     static bool flag_first_call = true, flag_force_polynomial = false;
     bool flag_regenerate = false;
+    bool used_global_guide = false;
     do
     {
       point_set.clear();
       start_end_derivatives.clear();
       flag_regenerate = false;
+      used_global_guide = false;
+
+      bool traj_expired = (local_data_.duration_ <= 1e-3 || local_data_.start_time_.nanoseconds() == 0);
+      if (!traj_expired)
+      {
+        traj_expired = (node_->now() - local_data_.start_time_).seconds() >= local_data_.duration_ - 1e-3;
+      }
+      if (traj_expired)
+      {
+        flag_force_polynomial = true;
+      }
 
       if (flag_first_call || flag_polyInit || flag_force_polynomial /*|| ( start_pt - local_target_pt ).norm() < 1.0*/) // Initial path generated from a min-snap traj by order.
       {
@@ -122,52 +134,95 @@ namespace scan_planner
         double dist = (start_pt - local_target_pt).norm();
         double time = pow(pp_.max_vel_, 2) / pp_.max_acc_ > dist ? sqrt(dist / pp_.max_acc_) : (dist - pow(pp_.max_vel_, 2) / pp_.max_acc_) / pp_.max_vel_ + 2 * pp_.max_vel_ / pp_.max_acc_;
 
-        if (!flag_randomPolyTraj)
+        const double g_t0 = global_data_.last_progress_time_;
+        const double g_t1 = global_data_.last_target_time_;
+        const bool use_global_guide = !flag_randomPolyTraj && (g_t1 > g_t0 + 1e-3) && (global_data_.global_duration_ > 1e-3);
+
+        if (use_global_guide)
         {
-          gl_traj = PolynomialTraj::one_segment_traj_gen(start_pt, start_vel, start_acc, local_target_pt, local_target_vel, Eigen::Vector3d::Zero(), time);
+          used_global_guide = true;
+          const Eigen::Vector3d g0 = global_data_.global_traj_.evaluate(g_t0);
+          const Eigen::Vector3d g1 = global_data_.global_traj_.evaluate(g_t1);
+          const Eigen::Vector3d d0 = start_pt - g0;
+          const Eigen::Vector3d d1 = local_target_pt - g1;
+          int n_seg = std::max(7, static_cast<int>(std::ceil((g_t1 - g_t0) / std::max(ts, 0.05))));
+          for (;;)
+          {
+            point_set.clear();
+            bool too_far = false;
+            for (int k = 0; k <= n_seg; ++k)
+            {
+              const double s = static_cast<double>(k) / n_seg;
+              const double gt = g_t0 + s * (g_t1 - g_t0);
+              const double w0 = (1.0 - s) * (1.0 - s);
+              const double w1 = s * s;
+              const Eigen::Vector3d pt = global_data_.global_traj_.evaluate(gt) + w0 * d0 + w1 * d1;
+              if (!point_set.empty() && (pt - point_set.back()).norm() > pp_.ctrl_pt_dist * 1.5 && n_seg < 200)
+              {
+                too_far = true;
+                break;
+              }
+              point_set.push_back(pt);
+            }
+            if (!too_far && point_set.size() >= 7)
+              break;
+            n_seg = static_cast<int>(std::ceil(n_seg * 1.5));
+          }
+          ts = std::max(0.05, (g_t1 - g_t0) / std::max(1, static_cast<int>(point_set.size()) - 1));
+          start_end_derivatives.push_back(start_vel);
+          start_end_derivatives.push_back(local_target_vel);
+          start_end_derivatives.push_back(start_acc);
+          start_end_derivatives.push_back(Eigen::Vector3d::Zero());
         }
         else
         {
-          Eigen::Vector3d horizon_dir = ((start_pt - local_target_pt).cross(Eigen::Vector3d(0, 0, 1))).normalized();
-          Eigen::Vector3d vertical_dir = ((start_pt - local_target_pt).cross(horizon_dir)).normalized();
-          Eigen::Vector3d random_inserted_pt = (start_pt + local_target_pt) / 2 +
-                                               (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * horizon_dir * 0.8 * (-0.978 / (continuous_failures_count_ + 0.989) + 0.989) +
-                                               (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * vertical_dir * 0.4 * (-0.978 / (continuous_failures_count_ + 0.989) + 0.989);
-          Eigen::MatrixXd pos(3, 3);
-          pos.col(0) = start_pt;
-          pos.col(1) = random_inserted_pt;
-          pos.col(2) = local_target_pt;
-          Eigen::VectorXd t(2);
-          t(0) = t(1) = time / 2;
-          gl_traj = PolynomialTraj::minSnapTraj(pos, start_vel, local_target_vel, start_acc, Eigen::Vector3d::Zero(), t);
-        }
-
-        double t;
-        bool flag_too_far;
-        ts *= 1.5; // ts will be divided by 1.5 in the next
-        do
-        {
-          ts /= 1.5;
-          point_set.clear();
-          flag_too_far = false;
-          Eigen::Vector3d last_pt = gl_traj.evaluate(0);
-          for (t = 0; t < time; t += ts)
+          if (!flag_randomPolyTraj)
           {
-            Eigen::Vector3d pt = gl_traj.evaluate(t);
-            if ((last_pt - pt).norm() > pp_.ctrl_pt_dist * 1.5)
-            {
-              flag_too_far = true;
-              break;
-            }
-            last_pt = pt;
-            point_set.push_back(pt);
+            gl_traj = PolynomialTraj::one_segment_traj_gen(start_pt, start_vel, start_acc, local_target_pt, local_target_vel, Eigen::Vector3d::Zero(), time);
           }
-        } while (flag_too_far || point_set.size() < 7); // To make sure the initial path has enough points.
-        t -= ts;
-        start_end_derivatives.push_back(gl_traj.evaluateVel(0));
-        start_end_derivatives.push_back(local_target_vel);
-        start_end_derivatives.push_back(gl_traj.evaluateAcc(0));
-        start_end_derivatives.push_back(gl_traj.evaluateAcc(t));
+          else
+          {
+            Eigen::Vector3d horizon_dir = ((start_pt - local_target_pt).cross(Eigen::Vector3d(0, 0, 1))).normalized();
+            Eigen::Vector3d vertical_dir = ((start_pt - local_target_pt).cross(horizon_dir)).normalized();
+            Eigen::Vector3d random_inserted_pt = (start_pt + local_target_pt) / 2 +
+                                                 (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * horizon_dir * 0.8 * (-0.978 / (continuous_failures_count_ + 0.989) + 0.989) +
+                                                 (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * vertical_dir * 0.4 * (-0.978 / (continuous_failures_count_ + 0.989) + 0.989);
+            Eigen::MatrixXd pos(3, 3);
+            pos.col(0) = start_pt;
+            pos.col(1) = random_inserted_pt;
+            pos.col(2) = local_target_pt;
+            Eigen::VectorXd t(2);
+            t(0) = t(1) = time / 2;
+            gl_traj = PolynomialTraj::minSnapTraj(pos, start_vel, local_target_vel, start_acc, Eigen::Vector3d::Zero(), t);
+          }
+
+          double t;
+          bool flag_too_far;
+          ts *= 1.5; // ts will be divided by 1.5 in the next
+          do
+          {
+            ts /= 1.5;
+            point_set.clear();
+            flag_too_far = false;
+            Eigen::Vector3d last_pt = gl_traj.evaluate(0);
+            for (t = 0; t < time; t += ts)
+            {
+              Eigen::Vector3d pt = gl_traj.evaluate(t);
+              if ((last_pt - pt).norm() > pp_.ctrl_pt_dist * 1.5)
+              {
+                flag_too_far = true;
+                break;
+              }
+              last_pt = pt;
+              point_set.push_back(pt);
+            }
+          } while (flag_too_far || point_set.size() < 7); // To make sure the initial path has enough points.
+          t -= ts;
+          start_end_derivatives.push_back(gl_traj.evaluateVel(0));
+          start_end_derivatives.push_back(local_target_vel);
+          start_end_derivatives.push_back(gl_traj.evaluateAcc(0));
+          start_end_derivatives.push_back(gl_traj.evaluateAcc(t));
+        }
       }
       else // Initial path generated from previous trajectory.
       {
@@ -212,21 +267,36 @@ namespace scan_planner
           }
         }
 
+        if (pseudo_arc_length.size() < 2 || pseudo_arc_length.back() < 1e-4)
+        {
+          flag_force_polynomial = true;
+          flag_regenerate = true;
+          continue;
+        }
+
         double sample_length = 0;
         double cps_dist = pp_.ctrl_pt_dist * 1.5; // cps_dist will be divided by 1.5 in the next
         size_t id = 0;
+        int resample_guard = 0;
         do
         {
+          if (++resample_guard > 12)
+          {
+            flag_force_polynomial = true;
+            flag_regenerate = true;
+            break;
+          }
           cps_dist /= 1.5;
           point_set.clear();
           sample_length = 0;
           id = 0;
-          while ((id <= pseudo_arc_length.size() - 2) && sample_length <= pseudo_arc_length.back())
+          while ((id + 1 < pseudo_arc_length.size()) && sample_length <= pseudo_arc_length.back())
           {
-            if (sample_length >= pseudo_arc_length[id] && sample_length < pseudo_arc_length[id + 1])
+            const double seg_len = pseudo_arc_length[id + 1] - pseudo_arc_length[id];
+            if (seg_len > 1e-9 && sample_length >= pseudo_arc_length[id] && sample_length < pseudo_arc_length[id + 1])
             {
-              point_set.push_back((sample_length - pseudo_arc_length[id]) / (pseudo_arc_length[id + 1] - pseudo_arc_length[id]) * segment_point[id + 1] +
-                                  (pseudo_arc_length[id + 1] - sample_length) / (pseudo_arc_length[id + 1] - pseudo_arc_length[id]) * segment_point[id]);
+              point_set.push_back((sample_length - pseudo_arc_length[id]) / seg_len * segment_point[id + 1] +
+                                  (pseudo_arc_length[id + 1] - sample_length) / seg_len * segment_point[id]);
               sample_length += cps_dist;
             }
             else
@@ -234,6 +304,9 @@ namespace scan_planner
           }
           point_set.push_back(local_target_pt);
         } while (point_set.size() < 7); // If the start point is very close to end point, this will help
+
+        if (flag_regenerate)
+          continue;
 
         start_end_derivatives.push_back(local_data_.velocity_traj_.evaluateDeBoorT(t_cur));
         start_end_derivatives.push_back(local_target_vel);
@@ -248,7 +321,8 @@ namespace scan_planner
       }
     } while (flag_regenerate);
 
-    applyLinearZReference(point_set, start_pt(2), local_target_pt(2));
+    if (!used_global_guide)
+      applyLinearZReference(point_set, start_pt(2), local_target_pt(2));
 
     Eigen::MatrixXd ctrl_pts;
     UniformBspline::parameterizeToBspline(ts, point_set, start_end_derivatives, ctrl_pts);

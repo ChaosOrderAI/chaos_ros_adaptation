@@ -268,6 +268,34 @@ void LingaoAdapter::validateOptions(const AssetConfig & asset) {
   }
   requireTopicOption(asset.options, "odom_topic", "Lingao");
   requireTopicOption(asset.options, "cmd_vel_topic", "Lingao");
+  if (asset.options.contains("imu_topic")) {
+    requireTopicOption(asset.options, "imu_topic", "Lingao");
+  }
+  if (asset.options.contains("port_name")) {
+    requireStringOption(asset.options, "port_name", "Lingao");
+  }
+  if (asset.options.contains("imu_frame_id")) {
+    requireStringOption(asset.options, "imu_frame_id", "Lingao");
+  }
+  if (asset.options.contains("port_baud")) {
+    const auto & baud = asset.options.at("port_baud");
+    if (!baud.is_number_integer() || baud.get<std::int64_t>() <= 0) {
+      throw AssetConfigError("Lingao port_baud must be a positive integer");
+    }
+  }
+  for (const char * flag : {"pub_odom_tf", "publish_imu", "launch_driver"}) {
+    if (asset.options.contains(flag) && !asset.options.at(flag).is_boolean()) {
+      throw AssetConfigError(std::string("Lingao ") + flag + " must be a boolean");
+    }
+  }
+  for (const char * scale : {"linear_scale", "angular_scale"}) {
+    if (asset.options.contains(scale)) {
+      const auto & val = asset.options.at(scale);
+      if (!val.is_number() || !std::isfinite(val.get<double>()) || val.get<double>() <= 0.0) {
+        throw AssetConfigError(std::string("Lingao ") + scale + " must be a positive number");
+      }
+    }
+  }
 }
 
 LingaoAdapter::LingaoAdapter(rclcpp::Node & node, const AssetConfig & asset)

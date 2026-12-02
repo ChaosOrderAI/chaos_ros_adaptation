@@ -7,6 +7,12 @@ build-mqtt-merged/
 install-mqtt-merged/
 log-mqtt-merged/
 .venv-go2/
+.venv-semantic/
+.calib_work/
+maps/
+bags/
+*.pt
+mobileclip*.ts
 build-go2/
 install-go2/
 log-go2/

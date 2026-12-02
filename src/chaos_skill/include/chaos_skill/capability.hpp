@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include <geometry_msgs/msg/pose_stamped.hpp>
+
 namespace chaos_skill
 {
 
@@ -102,6 +104,59 @@ public:
 
   /// Names of the auxiliary sensor streams this deployment exposes.
   virtual std::vector<std::string> aux_streams() const = 0;
+
+  /// Latest velocity command produced by an external trajectory planner.
+  struct PlannerTwistSample
+  {
+    bool valid = false;
+    double linear_x = 0.0;
+    double linear_y = 0.0;
+    double angular_z = 0.0;
+    std::int64_t received_mono_ns = 0;
+  };
+
+  /// Latest pose sample in the external planner's goal frame.
+  struct PlannerPoseSample
+  {
+    bool valid = false;
+    std::string frame_id;
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+    double yaw = 0.0;
+    std::int64_t stamp_ns = 0;
+  };
+
+  /// Whether this deployment bridges `navigate_waypoint` to an external ROS
+  /// planner (e.g. go2_terrain_planner + scan_planner) and forwards its twist
+  /// output through the SDK's lease-gated velocity stream.
+  virtual bool has_planner_bridge() const {return false;}
+
+  /// Publish a goal pose to the external planner.
+  virtual bool publish_planner_goal(
+    const geometry_msgs::msg::PoseStamped & /*goal*/,
+    std::string & code,
+    std::string & message)
+  {
+    code = "skill.no_planner";
+    message = "this deployment has no planner goal channel";
+    return false;
+  }
+
+  /// Cancel active trajectory execution in the external planner.
+  virtual void cancel_planner() {}
+
+  /// Read the newest planner velocity command.
+  virtual PlannerTwistSample read_planner_twist() const
+  {
+    return PlannerTwistSample{};
+  }
+
+  /// Read the newest pose sample in the planner's coordinate frame.
+  virtual PlannerPoseSample read_planner_pose() const
+  {
+    return PlannerPoseSample{};
+  }
 };
 
 }  // namespace chaos_skill

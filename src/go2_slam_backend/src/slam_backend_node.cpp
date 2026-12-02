@@ -297,8 +297,10 @@ public:
     base_to_ground_ = declare_parameter<double>("base_to_ground", 0.35);
     publish_body_pose_ = declare_parameter<bool>("publish_body_pose", true);
     body_pose_topic_ = declare_parameter<std::string>("body_pose_topic", "/body_pose");
+    sensor_frame_ = declare_parameter<std::string>("sensor_frame", "");
     base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
     body_pose_frame_ = declare_parameter<std::string>("body_pose_frame", "trunk");
+    body_pose_z_offset_ = declare_parameter<double>("body_pose_z_offset", 0.0);
 
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("/odom", 20);
     body_pose_pub_ = create_publisher<nav_msgs::msg::Odometry>(body_pose_topic_, 20);
@@ -326,11 +328,59 @@ public:
 private:
   void on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
   {
+    nav_msgs::msg::Odometry base_msg = *msg;
+    if (!sensor_frame_.empty() && sensor_frame_ != base_frame_) {
+      try {
+        const auto tf_sb =
+          tf_buffer_.lookupTransform(sensor_frame_, base_frame_, tf2::TimePointZero);
+        Pose sensor_from_base;
+        sensor_from_base.t = Eigen::Vector3d(
+          tf_sb.transform.translation.x,
+          tf_sb.transform.translation.y,
+          tf_sb.transform.translation.z);
+        sensor_from_base.q = Eigen::Quaterniond(
+          tf_sb.transform.rotation.w,
+          tf_sb.transform.rotation.x,
+          tf_sb.transform.rotation.y,
+          tf_sb.transform.rotation.z).normalized();
+
+        const Pose odom_from_sensor = pose_from_odometry(*msg);
+        const Pose odom_from_base = pose_compose(odom_from_sensor, sensor_from_base);
+        base_msg.pose.pose.position.x = odom_from_base.t.x();
+        base_msg.pose.pose.position.y = odom_from_base.t.y();
+        base_msg.pose.pose.position.z = odom_from_base.t.z();
+        base_msg.pose.pose.orientation.w = odom_from_base.q.w();
+        base_msg.pose.pose.orientation.x = odom_from_base.q.x();
+        base_msg.pose.pose.orientation.y = odom_from_base.q.y();
+        base_msg.pose.pose.orientation.z = odom_from_base.q.z();
+
+        const Eigen::Vector3d v_s(
+          msg->twist.twist.linear.x, msg->twist.twist.linear.y, msg->twist.twist.linear.z);
+        const Eigen::Vector3d w_s(
+          msg->twist.twist.angular.x, msg->twist.twist.angular.y, msg->twist.twist.angular.z);
+        const Eigen::Vector3d v_b =
+          sensor_from_base.q.conjugate() * (v_s + w_s.cross(sensor_from_base.t));
+        const Eigen::Vector3d w_b = sensor_from_base.q.conjugate() * w_s;
+        base_msg.twist.twist.linear.x = v_b.x();
+        base_msg.twist.twist.linear.y = v_b.y();
+        base_msg.twist.twist.linear.z = v_b.z();
+        base_msg.twist.twist.angular.x = w_b.x();
+        base_msg.twist.twist.angular.y = w_b.y();
+        base_msg.twist.twist.angular.z = w_b.z();
+      } catch (const tf2::TransformException & error) {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "Waiting for static TF %s -> %s: %s",
+          sensor_frame_.c_str(), base_frame_.c_str(), error.what());
+        return;
+      }
+    }
+
     std::lock_guard<std::mutex> lock(mutex_);
-    latest_odom_ = pose_from_odometry(*msg);
-    latest_odom_stamp_ = msg->header.stamp;
+    latest_odom_ = pose_from_odometry(base_msg);
+    latest_odom_stamp_ = base_msg.header.stamp;
     have_odom_ = true;
-    publish_navigation_odometry(*msg);
+    publish_navigation_odometry(base_msg);
     consider_keyframe();
   }
 
@@ -387,7 +437,7 @@ private:
     body.child_frame_id = body_pose_frame_;
     body.pose.pose.position.x = odom_from_body.t.x();
     body.pose.pose.position.y = odom_from_body.t.y();
-    body.pose.pose.position.z = odom_from_body.t.z();
+    body.pose.pose.position.z = odom_from_body.t.z() + body_pose_z_offset_;
     body.pose.pose.orientation.w = odom_from_body.q.w();
     body.pose.pose.orientation.x = odom_from_body.q.x();
     body.pose.pose.orientation.y = odom_from_body.q.y();
@@ -606,7 +656,7 @@ private:
     geometry_msgs::msg::TransformStamped odom_to_base;
     odom_to_base.header.stamp = stamp;
     odom_to_base.header.frame_id = "odom";
-    odom_to_base.child_frame_id = "base_link";
+    odom_to_base.child_frame_id = base_frame_;
     odom_to_base.transform.translation.x = latest_odom_.t.x();
     odom_to_base.transform.translation.y = latest_odom_.t.y();
     odom_to_base.transform.translation.z = latest_odom_.t.z();
@@ -642,8 +692,10 @@ private:
   double base_to_ground_{0.35};
   bool publish_body_pose_{true};
   std::string body_pose_topic_{"/body_pose"};
+  std::string sensor_frame_;
   std::string base_frame_{"base_link"};
   std::string body_pose_frame_{"trunk"};
+  double body_pose_z_offset_{0.0};
 
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr body_pose_pub_;

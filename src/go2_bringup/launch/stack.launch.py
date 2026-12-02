@@ -20,6 +20,7 @@ def generate_launch_description():
     use_frontend = LaunchConfiguration('use_frontend')
     use_planner = LaunchConfiguration('use_planner')
     navi_mode = LaunchConfiguration('planner_navi_mode')
+    planner_cmd_vel_topic = LaunchConfiguration('planner_cmd_vel_topic')
 
     robot = Node(
         package='robot_state_publisher',
@@ -55,6 +56,7 @@ def generate_launch_description():
         # RViz 2D goal directly; 2 runs preset fsm.waypoints.
         DeclareLaunchArgument('use_planner', default_value='true'),
         DeclareLaunchArgument('planner_navi_mode', default_value='3'),
+        DeclareLaunchArgument('planner_cmd_vel_topic', default_value='/cmd_vel'),
         robot,
         slam,
         stairs,
@@ -142,7 +144,7 @@ def generate_launch_description():
                 parameters=[str(planner_share / 'config' / 'controllers.yaml')],
                 remappings=[
                     ('body_pose', '/body_pose'),
-                    ('cmd_vel', '/cmd_vel'),
+                    ('cmd_vel', planner_cmd_vel_topic),
                 ],
             ),
         ])

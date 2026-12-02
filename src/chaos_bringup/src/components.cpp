@@ -430,7 +430,14 @@ void preflight(const LaunchPlan& plan, const PreflightOptions& options) {
       // its plugin in the build. The registry knows which plugins have a
       // managed driver, so a further vendor plugin is covered by its entry.
       const std::string plugin = asset.at("driver").at("plugin").get_ref<const std::string&>();
-      if (driver_metadata_for(plugin) != nullptr) driver_plugins.push_back(plugin);
+      if (driver_metadata_for(plugin) != nullptr) {
+        driver_plugins.push_back(plugin);
+      } else if (plugin == "lingao_ros2") {
+        const Json& options = asset.at("driver").at("options");
+        if (options.value("launch_driver", false)) {
+          dependencies.insert({"lingao_base", "lingao_base_node"});
+        }
+      }
     }
   }
   // The runtime validates every selected asset before a single process action
@@ -479,9 +486,45 @@ std::vector<ProcessSpec> driver_processes(const Json& asset) {
   if (asset.at("mode").get_ref<const std::string&>() != "real") return result;
   const std::string plugin = asset.at("driver").at("plugin").get_ref<const std::string&>();
   const DriverMetadata* metadata = driver_metadata_for(plugin);
-  // A plugin without a managed driver has no process of its own; the mock
-  // backend of an asset is served by the coordinator.
-  if (metadata == nullptr) return result;
+  if (metadata == nullptr) {
+    if (plugin == "lingao_ros2") {
+      const Json& options = asset.at("driver").at("options");
+      if (!options.value("launch_driver", false)) {
+        return result;
+      }
+      ProcessSpec spec;
+      spec.label = "Lingao base driver " + asset.at("id").get_ref<const std::string&>();
+      spec.package = "lingao_base";
+      spec.executable = "lingao_base_node";
+      spec.name = "lingao_base_driver";
+      spec.node_namespace = asset.at("namespace").get_ref<const std::string&>();
+      Json parameters = Json::array();
+      Json entry = Json::object();
+      entry["port_name"] = options.value("port_name", std::string("/dev/lingao"));
+      entry["port_baud"] = options.value("port_baud", 230400);
+      entry["odom_frame_id"] = asset.at("frames").at("odom");
+      entry["base_frame_id"] = asset.at("frames").at("base");
+      entry["pub_odom_tf"] = options.value("pub_odom_tf", false);
+      entry["linear_scale"] = options.value("linear_scale", 1.0);
+      entry["angular_scale"] = options.value("angular_scale", 1.0);
+      entry["publish_imu"] = options.value("publish_imu", false);
+      entry["imu_frame_id"] = options.value("imu_frame_id", std::string("imu_link"));
+      entry["imu_calibrate_gyro"] = true;
+      entry["imu_cailb_samples"] = 300;
+      entry["cmd_vel_sub_timeout"] = asset.at("limits").value("command_timeout_s", 1.0);
+      parameters.push_back(entry);
+      spec.parameters = parameters;
+      spec.remappings.emplace_back("~/odom", options.at("odom_topic").get_ref<const std::string&>());
+      spec.remappings.emplace_back("~/cmd_vel",
+                                   options.at("cmd_vel_topic").get_ref<const std::string&>());
+      if (options.contains("imu_topic")) {
+        spec.remappings.emplace_back("~/onboard_imu",
+                                     options.at("imu_topic").get_ref<const std::string&>());
+      }
+      result.push_back(spec);
+    }
+    return result;
+  }
   ProcessSpec spec;
   spec.label = std::string(metadata->label) + " " + asset.at("id").get_ref<const std::string&>();
   spec.package = "chaos_runtime";

@@ -105,6 +105,9 @@ public:
   int max_iterations = 0, total_points = 0;
 
   double img_point_cov = 0.0, outlier_threshold = 0.0, ncc_thre = 0.0;
+  double visual_map_half_size = 40.0;
+  int visual_max_frame_age = 150;
+  size_t visual_max_pts_per_voxel = 12;
   
   SubSparseMap *visual_submap = nullptr;
   std::vector<std::vector<V3D>> rays_with_sample_points;
@@ -164,6 +167,7 @@ public:
   void projectPatchFromRefToCur(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
   void updateReferencePatch(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
   void precomputeReferencePatches(int level);
+  void pruneVisualMap(const V3D &center);
   void dumpDataForColmap();
   double calculateNCC(float *ref_patch, float *cur_patch, int patch_size);
   int getBestSearchLevel(const Matrix2d &A_cur_ref, const int max_level);

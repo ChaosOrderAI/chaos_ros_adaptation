@@ -24,12 +24,14 @@
       # value: the IMU sits at (11.0, 23.29, -44.12) mm in the lidar frame.
       extrinsic_T: [-0.011, -0.02329, 0.04412]
       extrinsic_R: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
-      # Lidar to camera (p_cam = Rcl * p_lidar + Pcl). PLACEHOLDER: a forward
-      # camera 2 cm ahead of and 3 cm below the lidar. Use FAST-Calib.
-      Rcl: [0.0, -1.0, 0.0,
-            0.0, 0.0, -1.0,
-            1.0, 0.0, 0.0]
-      Pcl: [0.0, -0.03, -0.02]
+      # Lidar to camera (p_cam = Rcl * p_lidar + Pcl).
+      # Calibrated 2026-11-27 via FAST-Calib 4-circle + 4-ArUco board (3 poses,
+      # 12 3D hole pairs): 3D RMSE = 3.63 mm, Reproj Err = 1.15 px,
+      # LiDAR RPY rel cam = [-0.05, +25.00, +0.37] deg.
+      Rcl: [-0.005884, -0.999976, -0.003541,
+             0.422569,  0.000723, -0.906331,
+             0.906312, -0.006829,  0.422554]
+      Pcl: [0.00727, -0.07016, 0.09527]
 
     time_offset:
       imu_time_offset: 0.0

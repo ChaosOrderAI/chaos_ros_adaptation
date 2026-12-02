@@ -1,0 +1,24 @@
+# Parameter override for fast_livo2: bounded-memory 10 Hz LIVO mapping + RGB PCD export.
+#
+# - local_map.half_map_size: 40 bounds both LiDAR octree and VIO sparse map to 80x80m.
+# - colmap_output_en: false avoids blocking 1.35 MB PNG writes on the estimator thread;
+#   go2_semantic_map's live bridge asynchronously records motion-gated JPEG keyframes
+#   into ~/.ros/fast_livo2/Log/Colmap_async/.
+/**:
+  ros__parameters:
+    common:
+      img_en: 1
+      lidar_en: 1
+    local_map:
+      map_sliding_en: true
+      half_map_size: 40
+      sliding_thresh: 6.0
+    pcd_save:
+      pcd_save_en: true
+      type: 0
+      colmap_output_en: false
+      filter_size_pcd: 0.02
+      interval: -1
+    image_save:
+      img_save_en: false
+      interval: 1

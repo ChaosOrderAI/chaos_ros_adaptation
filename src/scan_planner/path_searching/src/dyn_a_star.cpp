@@ -230,12 +230,28 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
                 if (dx == 0 && dy == 0)
                     continue;
 
+                const int base_z = interpolateZIndexOnSearchPlane((current->index)(0) + dx, (current->index)(1) + dy);
+                const double neighbor_yaw = std::atan2(static_cast<double>(dy), static_cast<double>(dx));
+                constexpr int kZOffsets[] = {0, 1, 2, -1, 3, 4, 5, -2};
                 Vector3i neighborIdx;
-                neighborIdx(0) = (current->index)(0) + dx;
-                neighborIdx(1) = (current->index)(1) + dy;
-                neighborIdx(2) = interpolateZIndexOnSearchPlane(neighborIdx(0), neighborIdx(1));
-
-                if (neighborIdx(0) < 1 || neighborIdx(0) >= POOL_SIZE_(0) - 1 || neighborIdx(1) < 1 || neighborIdx(1) >= POOL_SIZE_(1) - 1 || neighborIdx(2) < 1 || neighborIdx(2) >= POOL_SIZE_(2) - 1)
+                bool found_free_z = false;
+                for (int dz_off : kZOffsets)
+                {
+                    Vector3i cand((current->index)(0) + dx, (current->index)(1) + dy, base_z + dz_off);
+                    if (cand(0) < 1 || cand(0) >= POOL_SIZE_(0) - 1 ||
+                        cand(1) < 1 || cand(1) >= POOL_SIZE_(1) - 1 ||
+                        cand(2) < 1 || cand(2) >= POOL_SIZE_(2) - 1)
+                    {
+                        continue;
+                    }
+                    if (!checkOccupancy(Index2Coord(cand), neighbor_yaw))
+                    {
+                        neighborIdx = cand;
+                        found_free_z = true;
+                        break;
+                    }
+                }
+                if (!found_free_z)
                 {
                     continue;
                 }
@@ -251,12 +267,6 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
                 }
 
                 neighborPtr->rounds = rounds_;
-
-                const double neighbor_yaw = std::atan2(static_cast<double>(dy), static_cast<double>(dx));
-                if (checkOccupancy(Index2Coord(neighborPtr->index), neighbor_yaw))
-                {
-                    continue;
-                }
 
                 const int dz = neighborIdx(2) - current->index(2);
                 double static_cost = sqrt(dx * dx + dy * dy + dz * dz);

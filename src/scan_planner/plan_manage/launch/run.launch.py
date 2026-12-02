@@ -1,6 +1,7 @@
 """Main ROS 2 launch entry point for simulation and real-robot remapping."""
 
 import os
+import shutil
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -8,6 +9,15 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Opaq
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
+
+
+def _default_use_gpu() -> str:
+    has_gpu = (
+        os.path.exists("/dev/nvhost-gpu")
+        or os.path.exists("/dev/nvidia0")
+        or shutil.which("nvidia-smi") is not None
+    )
+    return "true" if has_gpu else "false"
 
 
 def _as_bool(value):
@@ -231,7 +241,7 @@ def generate_launch_description():
             DeclareLaunchArgument("controller_mode", default_value="closed_loop"),
             DeclareLaunchArgument("keypoints_file", default_value=""),
             DeclareLaunchArgument("reference_path_file", default_value=""),
-            DeclareLaunchArgument("use_gpu", default_value="false"),
+            DeclareLaunchArgument("use_gpu", default_value=_default_use_gpu()),
             DeclareLaunchArgument("use_pcd_map", default_value="false"),
             DeclareLaunchArgument("pcd_map_file", default_value=""),
             DeclareLaunchArgument("map_size_x", default_value="40.0"),

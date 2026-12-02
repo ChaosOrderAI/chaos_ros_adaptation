@@ -228,6 +228,50 @@ void IntentIngress::on_intent(
       interrupt(*intent);
       return;
     }
+    if (def->allow_inflight_update) {
+      nlohmann::json args = nlohmann::json::object();
+      if (!intent->token.arguments_json.empty()) {
+        try {
+          args = nlohmann::json::parse(intent->token.arguments_json);
+        } catch (const std::exception & e) {
+          auto event = base_event(*intent, "failed");
+          event.code = "skill.args_invalid";
+          event.message = e.what();
+          event.hub_state = executor_.current_hub();
+          finish(intent->request_id, event);
+          publish(event);
+          refused_.fetch_add(1);
+          return;
+        }
+      }
+      SkillOrigin origin;
+      origin.request_id = intent->request_id;
+      origin.source = intent->token.source;
+      origin.enforce_hub = intent->enforce_hub_precondition;
+      origin.control_token = intent->control_token;
+      origin.deadline_ns = deadline_to_ns(intent->expires_at);
+      SkillOutcome update_outcome;
+      if (executor_.try_update_inflight(intent->token.token, args, origin, update_outcome)) {
+        if (update_outcome.success) {
+          auto accepted = base_event(*intent, "accepted");
+          accepted.hub_state = update_outcome.hub_state;
+          publish(accepted);
+        }
+        auto event = base_event(*intent, update_outcome.success ? "succeeded" : "failed");
+        event.success = update_outcome.success;
+        event.code = update_outcome.code;
+        event.message = update_outcome.message;
+        event.hub_state = update_outcome.hub_state;
+        finish(intent->request_id, event);
+        publish(event);
+        if (update_outcome.success) {
+          executed_.fetch_add(1);
+        } else {
+          refused_.fetch_add(1);
+        }
+        return;
+      }
+    }
     auto event = base_event(*intent, "failed");
     event.code = "skill.busy";
     event.message = "another skill is already running";

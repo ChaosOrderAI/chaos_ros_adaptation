@@ -21,6 +21,7 @@
 #include "chaos_interfaces/msg/robot_state.hpp"
 #include "chaos_interfaces/msg/skill_event.hpp"
 #include "chaos_interfaces/msg/skill_intent.hpp"
+#include "chaos_interfaces/msg/velocity_command.hpp"
 #include "chaos_interfaces/srv/control_lease.hpp"
 #include "chaos_interfaces/srv/stop.hpp"
 #include "chaos_interfaces/srv/get_description.hpp"
@@ -151,6 +152,14 @@ public:
         response->message = "stopped";
       });
 
+    velocity_sub_ = create_subscription<chaos_interfaces::msg::VelocityCommand>(
+      "motion/velocity", 10,
+      [this](chaos_interfaces::msg::VelocityCommand::ConstSharedPtr cmd) {
+        const std::lock_guard<std::mutex> guard(mutex_);
+        last_velocity_ = *cmd;
+        ++velocity_count_;
+      });
+
     takeoff_ = rclcpp_action::create_server<chaos_interfaces::action::Flight>(
       this, "flight/takeoff",
       [](const rclcpp_action::GoalUUID &,
@@ -245,6 +254,18 @@ public:
     return last_altitude_;
   }
 
+  chaos_interfaces::msg::VelocityCommand last_velocity()
+  {
+    const std::lock_guard<std::mutex> guard(mutex_);
+    return last_velocity_;
+  }
+
+  int velocity_count()
+  {
+    const std::lock_guard<std::mutex> guard(mutex_);
+    return velocity_count_;
+  }
+
 private:
   rclcpp::Service<chaos_interfaces::srv::GetDescription>::SharedPtr description_;
   rclcpp::Service<chaos_interfaces::srv::ControlLease>::SharedPtr lease_;
@@ -252,6 +273,7 @@ private:
   rclcpp::TimerBase::SharedPtr state_timer_;
   rclcpp_action::Server<chaos_interfaces::action::NavigatePose>::SharedPtr navigation_;
   rclcpp::Service<chaos_interfaces::srv::Stop>::SharedPtr stop_;
+  rclcpp::Subscription<chaos_interfaces::msg::VelocityCommand>::SharedPtr velocity_sub_;
   std::thread navigation_wait_;
   std::string last_stop_lease_;
   rclcpp_action::Server<chaos_interfaces::action::Flight>::SharedPtr takeoff_;
@@ -262,6 +284,8 @@ private:
   std::string last_navigation_frame_;
   double last_navigation_x_ = 0.0;
   double last_altitude_ = 0.0;
+  chaos_interfaces::msg::VelocityCommand last_velocity_{};
+  int velocity_count_ = 0;
 };
 
 nlohmann::json vocabulary()
@@ -278,6 +302,9 @@ nlohmann::json vocabulary()
       {"token": "navigate_to", "entry_hub": "idle", "exit_hub": "idle",
        "capability": "navigation", "needs_lease": true,
        "arguments_schema": {"x": {"type": "number"}}},
+      {"token": "navigate_waypoint", "entry_hub": "idle", "exit_hub": "idle",
+       "capability": "navigation", "needs_lease": true, "allow_inflight_update": true,
+       "arguments_schema": {"x": {"type": "number"}, "y": {"type": "number"}}},
       {"token": "observe", "entry_hub": "idle", "exit_hub": "idle",
        "capability": "sensor", "needs_lease": false, "any_entry_hub": true,
        "arguments_schema": {}},
@@ -297,6 +324,13 @@ nlohmann::json vocabulary()
 class SkillLayer : public ::testing::Test
 {
 protected:
+  static void TearDownTestSuite()
+  {
+    if (rclcpp::ok()) {
+      rclcpp::shutdown();
+    }
+  }
+
   void SetUp() override
   {
     setenv("ROS_DOMAIN_ID", "187", 1);
@@ -333,6 +367,10 @@ protected:
     if (asset_thread_.joinable()) {
       asset_thread_.join();
     }
+    active_ports_.reset();
+    robot_.reset();
+    node_.reset();
+    asset_.reset();
   }
 
   std::shared_ptr<chaos_skill::Executor> make_executor(
@@ -351,6 +389,7 @@ protected:
   std::thread executor_thread_;
   std::thread asset_thread_;
   std::shared_ptr<chaos_sdk::Robot> robot_;
+  std::shared_ptr<chaos_skill::CapabilityPorts> active_ports_;
 };
 
 TEST_F(SkillLayer, AMotionSkillTakesALeaseAndGivesItBack)
@@ -729,6 +768,227 @@ TEST_F(SkillLayer, AStopIntentIsNotRefusedWhileASkillIsRunning)
   }
   EXPECT_TRUE(stop_succeeded);
   EXPECT_TRUE(navigation_cancelled);
+  ingress.stop();
+}
+
+TEST_F(SkillLayer, InflightWaypointUpdateKeepsSingleLeaseAndRejectsOtherSource)
+{
+  asset_->hold_navigation_.store(true);
+  auto vocab = chaos_skill::Vocabulary::from_json(vocabulary());
+  auto skill = std::make_unique<chaos_skill::Executor>(robot_, vocab, "idle", "drone_001/map");
+  chaos_skill::IntentIngress ingress(node_, *skill);
+  ingress.start();
+
+  std::vector<chaos_interfaces::msg::SkillEvent> events;
+  std::mutex mutex;
+  std::condition_variable signal;
+  auto sub = node_->create_subscription<chaos_interfaces::msg::SkillEvent>(
+    "skill_event", 20,
+    [&](chaos_interfaces::msg::SkillEvent::ConstSharedPtr message) {
+      {
+        const std::lock_guard<std::mutex> guard(mutex);
+        events.push_back(*message);
+      }
+      signal.notify_all();
+    });
+
+  auto publisher = node_->create_publisher<chaos_interfaces::msg::SkillIntent>("skill_intent", 10);
+  chaos_interfaces::msg::SkillIntent first;
+  first.token.token = "navigate_waypoint";
+  first.token.source = "agent:dog_001";
+  first.token.arguments_json = R"({"x": 1.2, "y": 0.0})";
+  first.request_id = "req-wp-1";
+  first.enforce_hub_precondition = true;
+  publisher->publish(first);
+
+  for (int i = 0; i < 100 && !asset_->navigation_entered_.load(); ++i) {
+    std::this_thread::sleep_for(20ms);
+  }
+  ASSERT_TRUE(asset_->navigation_entered_.load());
+  EXPECT_DOUBLE_EQ(asset_->last_navigation_x(), 1.2);
+
+  // Competing source must still get refused with skill.busy.
+  chaos_interfaces::msg::SkillIntent intruder;
+  intruder.token.token = "navigate_waypoint";
+  intruder.token.source = "mqtt:dog_001";
+  intruder.token.arguments_json = R"({"x": 9.9, "y": 0.0})";
+  intruder.request_id = "req-wp-intruder";
+  intruder.enforce_hub_precondition = true;
+  publisher->publish(intruder);
+
+  // Same source updates waypoint in flight at 2 Hz without dropping lease.
+  asset_->navigation_entered_.store(false);
+  chaos_interfaces::msg::SkillIntent second;
+  second.token.token = "navigate_waypoint";
+  second.token.source = "agent:dog_001";
+  second.token.arguments_json = R"({"x": 2.7, "y": 0.4})";
+  second.request_id = "req-wp-2";
+  second.enforce_hub_precondition = true;
+  publisher->publish(second);
+
+  for (int i = 0; i < 100 && asset_->last_navigation_x() < 2.5; ++i) {
+    std::this_thread::sleep_for(20ms);
+  }
+  EXPECT_DOUBLE_EQ(asset_->last_navigation_x(), 2.7);
+  EXPECT_EQ(asset_->lease_acquires_.load(), 1);
+
+  asset_->hold_navigation_.store(false);
+
+  std::unique_lock<std::mutex> lock(mutex);
+  ASSERT_TRUE(signal.wait_for(lock, 10s, [&]() {
+    bool wp1_done = false;
+    bool wp2_done = false;
+    bool intruder_done = false;
+    for (const auto & e : events) {
+      if (e.request_id == "req-wp-1" && (e.phase == "succeeded" || e.phase == "failed")) {
+        wp1_done = true;
+      }
+      if (e.request_id == "req-wp-2" && e.phase == "succeeded") {
+        wp2_done = true;
+      }
+      if (e.request_id == "req-wp-intruder" && e.phase == "failed") {
+        intruder_done = true;
+      }
+    }
+    return wp1_done && wp2_done && intruder_done;
+  }));
+  lock.unlock();
+
+  for (const auto & e : events) {
+    if (e.request_id == "req-wp-intruder" && e.phase == "failed") {
+      EXPECT_EQ(e.code, "skill.busy");
+    }
+    if (e.request_id == "req-wp-2" && e.phase == "succeeded") {
+      EXPECT_EQ(e.code, "skill.updated_inflight");
+    }
+    if (e.request_id == "req-wp-1" && e.phase == "succeeded") {
+      EXPECT_TRUE(e.success);
+    }
+  }
+  EXPECT_EQ(asset_->lease_acquires_.load(), 1);
+  EXPECT_EQ(asset_->lease_releases_.load(), 1);
+  ingress.stop();
+}
+
+TEST_F(SkillLayer, PlannerBridgeStreamsClampedVelocityAndArrivesAtUpdatedGoal)
+{
+  chaos_skill::ServerPortsOptions opts;
+  opts.planner_goal_topic = "/test_vlm/goal_pose";
+  opts.planner_cmd_vel_topic = "/test_vlm/planner_cmd_vel";
+  opts.planner_pose_topic = "/test_vlm/body_pose";
+  opts.planner_cancel_topic = "/test_vlm/initial_path";
+  active_ports_ = std::make_shared<chaos_skill::ServerPorts>(node_.get(), opts);
+
+  auto vocab = chaos_skill::Vocabulary::from_json(vocabulary());
+  auto skill = std::make_unique<chaos_skill::Executor>(
+    robot_, vocab, "idle", "odom", active_ports_);
+  chaos_skill::IntentIngress ingress(node_, *skill);
+  ingress.start();
+
+  geometry_msgs::msg::PoseStamped latest_goal;
+  std::atomic<int> goals_received{0};
+  std::mutex goal_mutex;
+  auto goal_sub = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
+    "/test_vlm/goal_pose", 10,
+    [&](geometry_msgs::msg::PoseStamped::ConstSharedPtr msg) {
+      {
+        const std::lock_guard<std::mutex> guard(goal_mutex);
+        latest_goal = *msg;
+      }
+      ++goals_received;
+    });
+
+  auto twist_pub = node_->create_publisher<geometry_msgs::msg::Twist>(
+    "/test_vlm/planner_cmd_vel", 10);
+  auto pose_pub = node_->create_publisher<nav_msgs::msg::Odometry>(
+    "/test_vlm/body_pose", rclcpp::SensorDataQoS());
+
+  std::vector<chaos_interfaces::msg::SkillEvent> events;
+  std::mutex event_mutex;
+  std::condition_variable signal;
+  auto event_sub = node_->create_subscription<chaos_interfaces::msg::SkillEvent>(
+    "skill_event", 20,
+    [&](chaos_interfaces::msg::SkillEvent::ConstSharedPtr msg) {
+      {
+        const std::lock_guard<std::mutex> guard(event_mutex);
+        events.push_back(*msg);
+      }
+      signal.notify_all();
+    });
+
+  auto intent_pub = node_->create_publisher<chaos_interfaces::msg::SkillIntent>("skill_intent", 10);
+  chaos_interfaces::msg::SkillIntent wp1;
+  wp1.token.token = "navigate_waypoint";
+  wp1.token.source = "agent:dog_001";
+  wp1.token.arguments_json = R"({"x": 2.0, "y": 0.0, "yaw": 0.0, "frame_id": "odom"})";
+  wp1.request_id = "req-bridge-1";
+  wp1.enforce_hub_precondition = true;
+  intent_pub->publish(wp1);
+
+  for (int i = 0; i < 100 && goals_received.load() < 1; ++i) {
+    std::this_thread::sleep_for(20ms);
+  }
+  ASSERT_GE(goals_received.load(), 1);
+
+  // Feed overspeed planner Twist (0.75 m/s, 1.2 rad/s) and verify SDK velocity
+  // stream clamps to Go2's 0.30 m/s and 0.50 rad/s under the acquired lease.
+  nav_msgs::msg::Odometry odom;
+  odom.header.frame_id = "odom";
+  odom.pose.pose.orientation.w = 1.0;
+  geometry_msgs::msg::Twist overspeed;
+  overspeed.linear.x = 0.75;
+  overspeed.angular.z = 1.20;
+  for (int i = 0; i < 10 && asset_->velocity_count() == 0; ++i) {
+    odom.header.stamp = node_->now();
+    pose_pub->publish(odom);
+    twist_pub->publish(overspeed);
+    std::this_thread::sleep_for(30ms);
+  }
+  ASSERT_GT(asset_->velocity_count(), 0);
+  const auto clamped = asset_->last_velocity();
+  EXPECT_EQ(clamped.lease_token, "mock-lease-token");
+  EXPECT_NEAR(clamped.velocity.linear.x, 0.30, 1e-6);
+  EXPECT_NEAR(clamped.velocity.angular.z, 0.50, 1e-6);
+
+  // Update target in flight to (1.5, 0.5) and simulate arrival.
+  chaos_interfaces::msg::SkillIntent wp2;
+  wp2.token.token = "navigate_waypoint";
+  wp2.token.source = "agent:dog_001";
+  wp2.token.arguments_json = R"({"x": 1.5, "y": 0.5, "yaw": 0.0, "frame_id": "odom"})";
+  wp2.request_id = "req-bridge-2";
+  wp2.enforce_hub_precondition = true;
+  intent_pub->publish(wp2);
+
+  for (int i = 0; i < 100 && goals_received.load() < 2; ++i) {
+    std::this_thread::sleep_for(20ms);
+  }
+  ASSERT_GE(goals_received.load(), 2);
+  {
+    const std::lock_guard<std::mutex> guard(goal_mutex);
+    EXPECT_DOUBLE_EQ(latest_goal.pose.position.x, 1.5);
+    EXPECT_DOUBLE_EQ(latest_goal.pose.position.y, 0.5);
+  }
+
+  odom.pose.pose.position.x = 1.48;
+  odom.pose.pose.position.y = 0.51;
+  for (int i = 0; i < 15; ++i) {
+    odom.header.stamp = node_->now();
+    pose_pub->publish(odom);
+    std::this_thread::sleep_for(30ms);
+  }
+
+  std::unique_lock<std::mutex> lock(event_mutex);
+  ASSERT_TRUE(signal.wait_for(lock, 5s, [&]() {
+    for (const auto & e : events) {
+      if (e.request_id == "req-bridge-1" && e.phase == "succeeded") {
+        return true;
+      }
+    }
+    return false;
+  }));
+  lock.unlock();
+  EXPECT_EQ(asset_->lease_acquires_.load(), 1);
+  EXPECT_EQ(asset_->lease_releases_.load(), 1);
   ingress.stop();
 }
 

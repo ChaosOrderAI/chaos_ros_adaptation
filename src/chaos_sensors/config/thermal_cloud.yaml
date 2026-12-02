@@ -23,17 +23,18 @@ thermal_cloud_node:
                   0.0, 1.0, 0.0,
                   0.0, 0.0, 1.0]
 
-    # Placeholder forward mount; calibrate via AT600 co-axial visible stream + FAST-Calib
-    Rcl: [0.0, -1.0, 0.0,
-          0.0,  0.0, -1.0,
-          1.0,  0.0,  0.0]
-    Pcl: [0.0, 0.0, 0.0]
+    # Calibrated 2026-11-27 via 3D thermal feature PnP (5 clean inliers, outlier #3 rejected):
+    # Reproj RMSE = 1.18 px, LiDAR RPY rel AT600 = [+0.14, +24.80, +0.40] deg.
+    Rcl: [-0.006395, -0.999979, -0.000570,
+           0.419507, -0.002165, -0.907750,
+           0.907730, -0.006044,  0.419512]
+    Pcl: [0.09473, -0.00460, -0.04133]
 
     # IRay AT600 thermal half (256x192, 12 um pixel, 3.2 mm lens)
     cam_width: 256
     cam_height: 192
-    cam_fx: 266.7
-    cam_fy: 266.7
+    cam_fx: 280.0
+    cam_fy: 280.0
     cam_cx: 128.0
     cam_cy: 96.0
     cam_d0: 0.0

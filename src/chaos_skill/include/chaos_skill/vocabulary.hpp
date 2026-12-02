@@ -37,6 +37,10 @@ struct SkillDef
   /// Skills that do not change the hub state (e.g. "hold", "report") may be
   /// invoked from any entry hub; the entry_hub is then informational only.
   bool any_entry_hub = false;
+  /// Whether the same source may update this skill's target arguments while
+  /// an earlier invocation of the same token is still running, keeping the
+  /// active control lease uninterrupted (e.g. 1-2 Hz rolling VLM waypoints).
+  bool allow_inflight_update = false;
   /// The base capability family this skill invokes.
   ///
   /// The skill layer is the only layer that reaches the platform, so the

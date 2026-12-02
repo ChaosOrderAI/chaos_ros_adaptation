@@ -1,0 +1,38 @@
+# Hybrid semantic vocabulary:
+# - structure: fixed terrain & architectural elements
+# - object: common static objects + open-vocabulary targets
+# - dynamic: transient actors excluded from persistent static map
+
+structure:
+  - floor
+  - stairs
+  - wall
+  - door
+  - window
+  - pillar
+  - corridor
+  - ramp
+  - grass
+  - road
+
+object:
+  - chair
+  - table
+  - desk
+  - sofa
+  - cabinet
+  - shelf
+  - trash can
+  - box
+  - cart
+  - monitor
+  - fire extinguisher
+  - sign
+  - backpack
+  - bottle
+  - potted plant
+
+dynamic:
+  - person
+  - dog
+  - bicycle

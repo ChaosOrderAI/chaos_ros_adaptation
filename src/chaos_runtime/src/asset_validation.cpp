@@ -32,10 +32,14 @@ const std::map<std::string, PluginSpec> & registry() {
       rows.emplace(spec.plugin, spec);
     }
     {
-      // The Lingao ROS2 bridge: odometry in, velocity out.
+      // The Lingao ROS2 bridge: odometry in, velocity out, plus optional
+      // serial driver configuration for lingao_base_node.
       PluginSpec spec;
       spec.plugin = "lingao_ros2";
-      spec.option_names = {"odom_topic", "cmd_vel_topic"};
+      spec.option_names = {"odom_topic", "cmd_vel_topic", "port_name",
+                           "port_baud", "pub_odom_tf", "publish_imu",
+                           "imu_frame_id", "imu_topic", "linear_scale",
+                           "angular_scale", "launch_driver"};
       spec.supported_capabilities = {"state", "motion.velocity",
                                      "motion.stop"};
       rows.emplace(spec.plugin, spec);

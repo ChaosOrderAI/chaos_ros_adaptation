@@ -151,7 +151,8 @@ public:
   std::string velocity(
     double x = 0.0, double y = 0.0, double z = 0.0, double yaw = 0.0,
     std::optional<double> valid_for_s = std::nullopt,
-    std::optional<std::string> request_id = std::nullopt);
+    std::optional<std::string> request_id = std::nullopt,
+    std::optional<std::string> lease_token = std::nullopt);
 
   /// Send a navigation goal.
   ///

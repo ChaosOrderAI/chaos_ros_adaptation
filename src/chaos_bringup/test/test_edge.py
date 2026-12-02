@@ -53,3 +53,36 @@ def test_development_multi_robot_inventory_is_not_an_edge_deployment():
 def test_edge_rejects_working_directory_dependent_inventory():
     with pytest.raises(ConfigurationError, match='absolute path'):
         prepare_edge_plan('asset.yaml', 'vehicle_001', enable_mqtt=False)
+
+
+def test_lingao_launch_driver_emits_lingao_base_node(tmp_path):
+    from chaos_bringup._chaos_bringup_core import driver_processes
+
+    def mutate(data):
+        data['assets'][0]['frames'] = {'base': 'base_link', 'odom': 'odom', 'map': 'map'}
+        data['assets'][0]['driver'] = {
+            'options': {
+                'launch_driver': True,
+                'port_name': '/dev/ttyUSB0',
+                'port_baud': 230400,
+                'pub_odom_tf': True,
+                'publish_imu': True,
+                'imu_topic': '/lingao/imu',
+            }
+        }
+
+    plan = prepare_edge_plan(write_edge(tmp_path, mutate), 'vehicle_001', enable_mqtt=False)
+    procs = driver_processes(plan[0]['asset'])
+    assert len(procs) == 1
+    proc = procs[0]
+    assert proc['package'] == 'lingao_base'
+    assert proc['executable'] == 'lingao_base_node'
+    assert proc['parameters'][0]['port_name'] == '/dev/ttyUSB0'
+    assert proc['parameters'][0]['port_baud'] == 230400
+    assert proc['parameters'][0]['odom_frame_id'] == 'odom'
+    assert proc['parameters'][0]['base_frame_id'] == 'base_link'
+    assert proc['parameters'][0]['pub_odom_tf'] is True
+    assert proc['parameters'][0]['publish_imu'] is True
+    assert ['~/odom', '/lingao/odom'] in proc['remappings']
+    assert ['~/cmd_vel', '/cmd_vel'] in proc['remappings']
+    assert ['~/onboard_imu', '/lingao/imu'] in proc['remappings']

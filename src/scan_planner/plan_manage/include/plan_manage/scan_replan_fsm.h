@@ -122,8 +122,10 @@ namespace scan_planner
     void planGlobalTrajbyGivenWps();
     bool planGlobalTrajByWaypoints(const std::vector<Eigen::Vector3d> &waypoints);
     bool planNextWaypoint();
+    bool completeGoalOrAdvanceWaypoint();
     bool isWaypointSequenceMode() const;
     bool adjustGlobalTargetIfOccupied();
+    void nudgeStartOutOfObstacle();
     void getLocalTarget();
     void finishProcess();
     void publishSelfInflationMarker();

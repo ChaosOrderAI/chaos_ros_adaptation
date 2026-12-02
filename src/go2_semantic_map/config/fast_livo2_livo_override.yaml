@@ -1,0 +1,22 @@
+# Parameter override for fast_livo2 to enable LIVO (LiDAR + Camera) mode
+# without modifying upstream src/fast_livo2/config/go2_mid360.yaml.
+#
+# Usage example (offline replay with COLMAP+PCD export):
+#   ros2 run fast_livo2 fastlivo_mapping --ros-args \
+#     --params-file src/fast_livo2/config/go2_mid360.yaml \
+#     --params-file src/fast_livo2/config/camera_go2_front.yaml \
+#     --params-file src/go2_semantic_map/config/fast_livo2_livo_override.yaml
+/**:
+  ros__parameters:
+    common:
+      img_en: 1
+      lidar_en: 1
+    pcd_save:
+      # Set true ONLY during offline bag replay (avoid heavy disk I/O on robot).
+      pcd_save_en: false
+      colmap_output_en: false
+      filter_size_pcd: 0.05
+      interval: -1
+    image_save:
+      img_save_en: false
+      interval: 1

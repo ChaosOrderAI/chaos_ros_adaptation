@@ -2,15 +2,20 @@
 // is shown: role, yaw, and teammate task progress. Neither test calls a model.
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <mutex>
+#include <netinet/in.h>
 #include <string>
+#include <sys/socket.h>
 #include <thread>
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 #include <rclcpp/rclcpp.hpp>
 
 #include "chaos_agent/agent_loop.hpp"
+#include "chaos_agent/llama_client.hpp"
 #include "chaos_interfaces/msg/announcement.hpp"
 #include "chaos_interfaces/msg/robot_state.hpp"
 
@@ -203,6 +208,96 @@ TEST_F(ObservationTest, SnapshotCarriesRoleYawAndTeammateProgress)
   EXPECT_LT(mate["age_s"].get<double>(), 5.0);
   EXPECT_FALSE(mate.contains("image"));
   EXPECT_TRUE(obs["system_prompt"].is_null() || !obs.contains("system_prompt"));
+}
+
+TEST(LlamaClientMultimodal, PreservesMultimodalContentArrayAndResponseFormat)
+{
+  const int server_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_GE(server_fd, 0);
+  int opt = 1;
+  ::setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;
+  ASSERT_EQ(::bind(server_fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
+  socklen_t len = sizeof(addr);
+  ASSERT_EQ(::getsockname(server_fd, reinterpret_cast<sockaddr *>(&addr), &len), 0);
+  const int port = ntohs(addr.sin_port);
+  ASSERT_EQ(::listen(server_fd, 1), 0);
+
+  std::string captured_body;
+  std::thread server([server_fd, &captured_body]() {
+    const int client_fd = ::accept(server_fd, nullptr, nullptr);
+    if (client_fd < 0) {
+      ::close(server_fd);
+      return;
+    }
+    std::string raw;
+    char buf[4096];
+    std::size_t content_len = 0;
+    std::size_t header_end = std::string::npos;
+    while (true) {
+      const ssize_t n = ::recv(client_fd, buf, sizeof(buf), 0);
+      if (n <= 0) {
+        break;
+      }
+      raw.append(buf, static_cast<std::size_t>(n));
+      if (header_end == std::string::npos) {
+        header_end = raw.find("\r\n\r\n");
+        if (header_end != std::string::npos) {
+          const auto cl_pos = raw.find("Content-Length:");
+          if (cl_pos != std::string::npos) {
+            content_len = static_cast<std::size_t>(
+              std::stoul(raw.substr(cl_pos + 15)));
+          }
+        }
+      }
+      if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_len) {
+        break;
+      }
+    }
+    if (header_end != std::string::npos) {
+      captured_body = raw.substr(header_end + 4, content_len);
+    }
+    const std::string reply_json =
+      R"({"choices":[{"message":{"role":"assistant","content":"{\"waypoint\":[2.1,0.3,0.0],\"stop\":false,\"reason\":\"clear\"}"}}]})";
+    const std::string http_resp =
+      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+      std::to_string(reply_json.size()) + "\r\nConnection: close\r\n\r\n" + reply_json;
+    (void)::send(client_fd, http_resp.data(), http_resp.size(), 0);
+    ::close(client_fd);
+    ::close(server_fd);
+  });
+
+  chaos_agent::LlamaClient client(
+    "http://127.0.0.1:" + std::to_string(port),
+    std::chrono::milliseconds{2000},
+    "google/gemma-4-E4B-it",
+    "test-key");
+
+  const nlohmann::json mm_content = nlohmann::json::array({
+    {{"type", "image_url"}, {"image_url", {{"url", "data:image/jpeg;base64,AAAA"}}}},
+    {{"type", "text"}, {"text", "go to the open door"}},
+  });
+  const nlohmann::json extra = {
+    {"max_tokens", 64},
+    {"response_format", {{"type", "json_object"}}},
+  };
+  const auto resp = client.chat("nav system", mm_content, nlohmann::json::array(), extra);
+  server.join();
+
+  ASSERT_TRUE(resp.ok) << resp.code << ": " << resp.message;
+  const auto parsed_out = nlohmann::json::parse(resp.content);
+  EXPECT_DOUBLE_EQ(parsed_out["waypoint"][0].get<double>(), 2.1);
+  EXPECT_FALSE(parsed_out["stop"].get<bool>());
+
+  const auto sent_req = nlohmann::json::parse(captured_body);
+  EXPECT_EQ(sent_req["model"], "google/gemma-4-E4B-it");
+  EXPECT_FALSE(sent_req.contains("tools"));
+  ASSERT_TRUE(sent_req["messages"][1]["content"].is_array());
+  EXPECT_EQ(sent_req["messages"][1]["content"][0]["type"], "image_url");
+  EXPECT_EQ(sent_req["response_format"]["type"], "json_object");
 }
 
 }  // namespace
