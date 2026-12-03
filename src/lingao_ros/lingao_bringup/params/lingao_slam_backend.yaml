@@ -1,0 +1,33 @@
+slam_backend:
+  ros__parameters:
+    odom_topic: /aft_mapped_to_init
+    cloud_topic: /cloud_registered
+    cloud_in_odom: true
+    publish_frontend_tf: true
+    keyframe_distance: 0.6
+    keyframe_yaw: 0.35
+    min_loop_gap: 20
+    ring_bins: 60
+    ring_similarity: 0.86
+    ring_ambiguity: 0.04
+    icp_fitness: 0.20
+    icp_max_correction: 5.0
+    voxel_leaf: 0.4
+    odom_rotation_weight: 20.0
+    odom_translation_weight: 20.0
+    loop_rotation_weight: 5.0
+    loop_translation_weight: 5.0
+    obstacle_min_z: 0.08
+    obstacle_max_z: 1.2
+    # Keyframes are converted from tilted `imu_link` (+25 deg) to flat `base_footprint` (z=0 on ground)
+    base_to_ground: 0.0
+    publish_body_pose: true
+    body_pose_topic: /body_pose
+    sensor_frame: imu_link
+    base_frame: base_footprint
+    body_pose_frame: base_link
+    # Lift navigation body reference 20 cm above base_link (~24 cm above ground, matching go2_vlm_nav
+    # and clearing scan_planner's 10 cm floor inflation)
+    body_pose_z_offset: 0.20
+    grid_resolution: 0.1
+    grid_half_size: 40.0

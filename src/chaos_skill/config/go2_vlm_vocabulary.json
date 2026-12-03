@@ -1,0 +1,85 @@
+{
+  "hub_states": ["idle", "failed"],
+  "skills": [
+    {
+      "token": "navigate_waypoint",
+      "description": "Navigate toward the validated world-frame subgoal; supports 1-2 Hz in-flight target updates from the same source without dropping the control lease",
+      "entry_hub": "idle",
+      "exit_hub": "idle",
+      "capability": "navigation",
+      "needs_lease": true,
+      "allow_inflight_update": true,
+      "arguments_schema": {
+        "x": {"type": "number", "description": "target x in navigation frame (metres)"},
+        "y": {"type": "number", "description": "target y in navigation frame (metres)"},
+        "yaw": {"type": "number", "description": "target heading in navigation frame (radians)", "default": 0.0},
+        "frame_id": {"type": "string", "description": "coordinate frame of target (odom or map)", "default": "odom"},
+        "max_linear_mps": {"type": "number", "description": "planar linear velocity cap (m/s)", "default": 0.30},
+        "max_angular_rps": {"type": "number", "description": "yaw rate cap (rad/s)", "default": 0.50},
+        "xy_tolerance": {"type": "number", "description": "arrival xy tolerance (m)", "default": 0.25},
+        "yaw_tolerance": {"type": "number", "description": "arrival yaw tolerance (rad)", "default": 0.20}
+      }
+    },
+    {
+      "token": "navigate_to",
+      "description": "Move to the given target pose and wait until arrival",
+      "entry_hub": "idle",
+      "exit_hub": "idle",
+      "capability": "navigation",
+      "needs_lease": true,
+      "arguments_schema": {
+        "x": {"type": "number", "description": "target x in metres"},
+        "y": {"type": "number", "description": "target y in metres"},
+        "yaw": {"type": "number", "description": "heading radians", "default": 0.0}
+      }
+    },
+    {
+      "token": "stop",
+      "description": "Stop motion immediately; cancels any running navigation skill and issues zero-velocity barrier",
+      "entry_hub": "idle",
+      "exit_hub": "idle",
+      "capability": "motion",
+      "needs_lease": true,
+      "any_entry_hub": true,
+      "arguments_schema": {}
+    },
+    {
+      "token": "hold",
+      "description": "Remain stationary in the current hub for one decision step",
+      "entry_hub": "idle",
+      "exit_hub": "idle",
+      "capability": "motion",
+      "needs_lease": false,
+      "any_entry_hub": true,
+      "arguments_schema": {}
+    },
+    {
+      "token": "observe",
+      "description": "Read the robot state and newest samples of configured auxiliary streams",
+      "entry_hub": "idle",
+      "exit_hub": "idle",
+      "capability": "sensor",
+      "needs_lease": false,
+      "any_entry_hub": true,
+      "arguments_schema": {
+        "streams": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    },
+    {
+      "token": "announce",
+      "description": "Send a structured status announcement on the external communication channel",
+      "entry_hub": "idle",
+      "exit_hub": "idle",
+      "capability": "communication",
+      "needs_lease": false,
+      "any_entry_hub": true,
+      "arguments_schema": {
+        "topic": {"type": "string", "default": "status"},
+        "payload": {"type": "object"}
+      }
+    }
+  ]
+}

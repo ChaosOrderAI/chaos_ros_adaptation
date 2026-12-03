@@ -1,0 +1,61 @@
+vlm_navigator:
+  ros__parameters:
+    asset_id: "dog_001"
+    skill_intent_topic: "/robots/dog_001/skill_intent"
+    image_topic: "/camera_front/image_raw"
+    # Subscribe directly to FAST-LIVO2 10 Hz IMU odometry (`T_odom_imu`, tilted +25 deg downward
+    # on Lingao while the chassis and front Hikrobot camera sit flat at pitch = 0 deg).
+    odom_topic: "/aft_mapped_to_init"
+    cloud_topic: "/cloud_registered"
+    instruction_topic: "/vlm_nav/instruction"
+    scene_graph_topic: "/semantic_map/scene_graph_json"
+    scene_graph_file: ""
+
+    goal_frame: "odom"
+    odom_frame: "odom"
+    map_frame: "map"
+    pose_is_imu_frame: true
+    # Offset from pitched `imu_link` (+25 deg nose-down at [0.14, 0, 0.24] on Lingao `base_link`)
+    # to the horizontal body reference `[-0.14, 0.0, -0.04]` (~0.24 m above the -0.282 m floor).
+    body_offset_xyz: [-0.110, 0.0, -0.095]
+    # Front Hikrobot camera is horizontal (pitch = 0 deg): project green `(x, y)` metric anchors
+    # directly onto the physical floor plane (`z = base_horiz.z - 0.24 m`).
+    anchor_z_offset_m: -0.24
+    anchor_elevation_slope: 0.0
+
+    # OpenAI-compatible vision endpoint:
+    # - Mode A (Edge / LAN vLLM or llama-server): "http://<edge_ip>:8000" (via Wi-Fi / WAN NIC, NEVER 192.168.123.0/24!)
+    # - Mode B (Onboard Jetson Orin INT4 llama-server): "http://127.0.0.1:8081"
+    vlm_endpoint: "http://127.0.0.1:8081"
+    vlm_model: "gemma-4-e4b"
+    vlm_api_key: ""
+    vlm_timeout_ms: 6000
+    decision_rate_hz: 1.0
+    # Keep false for onboard llama-server (Gemma4 262k vocab generic JSON grammar
+    # adds heavy CPU bitmask overhead; Gemma4 outputs clean JSON natively).
+    use_json_response_format: false
+    max_output_tokens: 32
+    temperature: 0.1
+    max_consecutive_vlm_failures: 3
+
+    # Adaptive LiDAR-to-host clock offset tracking (handles GPRMC integer-second slip &
+    # multi-hour Mid-360 oscillator drift when ptp4l is absent, while keeping 0 offset under PTP)
+    adaptive_odom_clock_sync: true
+    expected_odom_lag_ms: 65.0
+
+    # L0-L3 deterministic safety gate
+    max_pose_skew_ms: 25.0
+    max_frame_age_s: 3.00
+    max_horizon_m: 3.20
+    obstacle_clearance_m: 0.35
+    pullback_on_ray_occlusion: true
+    draw_metric_anchors: true
+
+    # Speed caps aligned with unitree_go2/v1/model.yaml
+    max_linear_mps: 0.30
+    max_angular_rps: 0.50
+
+    # Zero-manual-label SFT / DPO data flywheel recorder
+    record_dataset_jsonl: false
+    dataset_output_dir: "log/vlm_dataset"
+    dataset_expert_horizon_s: 1.50

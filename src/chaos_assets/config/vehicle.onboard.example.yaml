@@ -22,4 +22,11 @@ assets:
     host: onboard
     mode: real
     frames: {base: base_foot, odom: odom, map: map}
+    driver:
+      options:
+        launch_driver: true
+        port_name: /dev/lingao
+        port_baud: 230400
+        pub_odom_tf: false
+        publish_imu: false
     transport: platform

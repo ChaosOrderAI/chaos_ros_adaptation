@@ -1,11 +1,13 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nlohmann/json.hpp>
 
 #include "chaos_interfaces/action/execute_skill.hpp"
@@ -104,6 +106,17 @@ public:
     const FeedbackFn & on_feedback = nullptr,
     const SkillOrigin & origin = {});
 
+  /// Update the target of a running skill that declares
+  /// `allow_inflight_update: true` when `origin.source` and
+  /// `origin.control_token` match the active invocation.
+  ///
+  /// Returns true when the intent was handled as an in-flight update (accepted
+  /// or rejected for bad/expired arguments), or false when the executor is not
+  /// running an updatable skill from the same source.
+  bool try_update_inflight(
+    const std::string & token, const nlohmann::json & arguments,
+    const SkillOrigin & origin, SkillOutcome & outcome);
+
   /// Whether a skill is currently running.
   bool busy() const;
 
@@ -116,7 +129,12 @@ public:
   void release_reservation();
 
 private:
+  geometry_msgs::msg::PoseStamped parse_nav_target(const nlohmann::json & args) const;
   SkillOutcome run_navigate(
+    const nlohmann::json & args, const FeedbackFn & on_feedback,
+    const std::string & control_token, const std::optional<double> & goal_ttl,
+    bool renew);
+  SkillOutcome run_navigate_waypoint(
     const nlohmann::json & args, const FeedbackFn & on_feedback,
     const std::string & control_token, const std::optional<double> & goal_ttl,
     bool renew);
@@ -150,6 +168,10 @@ private:
   /// Lease token the running skill was given by its caller. Empty when this
   /// executor acquired the lease itself; the SDK client then holds the token.
   std::string active_lease_token_;
+  std::string active_token_;
+  std::string active_source_;
+  geometry_msgs::msg::PoseStamped inflight_nav_target_;
+  std::uint64_t inflight_nav_revision_ = 0;
 };
 
 }  // namespace chaos_skill

@@ -1,0 +1,35 @@
+# Copy to /etc/chaos/asset.yaml on ONE Lingao UGV. Set its actual identity,
+# serial port, domain, broker and device certificates before starting.
+schema_version: 1
+hosts:
+  onboard: {ros_domain_id: 61}
+transports:
+  platform:
+    # Uses the integrated mqtt_transport executable from chaos_mqtt.
+    config:
+      network: {access: system}
+      mqtt:
+        host: mqtt.example.com
+        port: 8883
+        client_id: chaos-{asset_id}
+        ca_file: /etc/chaos/certs/ca.crt
+        client_certificate_file: /etc/chaos/certs/client.crt
+        client_key_file: /etc/chaos/certs/client.key
+        password_environment: MQTT_PASSWORD
+assets:
+  - id: vehicle_001
+    model_file: package://chaos_assets/models/lingao_vehicle/v1/model.yaml
+    host: onboard
+    mode: real
+    frames: {base: base_footprint, odom: odom, map: map}
+    description:
+      file: package://lingao_description/urdf/lingao_sensors.xacro
+      frame_prefix: ""
+    driver:
+      options:
+        launch_driver: true
+        port_name: /dev/lingao
+        port_baud: 230400
+        pub_odom_tf: false
+        publish_imu: false
+    transport: platform

@@ -55,22 +55,27 @@ public:
   /// `endpoint` is the server root, e.g. "http://127.0.0.1:8000".
   explicit LlamaClient(
     std::string endpoint,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000});
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000},
+    std::string model = "gemma-4-e4b",
+    std::string api_key = "");
 
-  /// One chat completion with a tool list.
+  /// One chat completion with an optional tool list.
   ///
-  /// `system_prompt` is sent as a system message; `user` as the user message;
-  /// `tools` is the OpenAI tools array. Image/audio content blocks may be
-  /// embedded in `user` through the `content` array form (see agent_loop).
+  /// `system_prompt` is sent as a system message; `user_content` as the user
+  /// message (`string` or multimodal `array` are sent verbatim; an `object`
+  /// snapshot is JSON-serialized to a string); `tools` is the OpenAI tools
+  /// array (empty when using `response_format` structured JSON output).
   Response chat(
     const std::string & system_prompt,
     const nlohmann::json & user_content,
-    const nlohmann::json & tools,
+    const nlohmann::json & tools = nlohmann::json::array(),
     const nlohmann::json & extra = nlohmann::json::object());
 
 private:
   std::string endpoint_;
   std::chrono::milliseconds timeout_;
+  std::string model_;
+  std::string api_key_;
 };
 
 }  // namespace chaos_agent

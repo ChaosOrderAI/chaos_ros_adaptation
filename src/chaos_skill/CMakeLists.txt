@@ -9,6 +9,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(chaos_core REQUIRED)
 find_package(chaos_interfaces REQUIRED)
@@ -30,6 +31,8 @@ target_link_libraries(chaos_skill PUBLIC
   chaos_core::chaos_core
   chaos_interfaces::chaos_interfaces__rosidl_generator_cpp
   chaos_interfaces::chaos_interfaces__rosidl_typesupport_cpp
+  geometry_msgs::geometry_msgs__rosidl_typesupport_cpp
+  nav_msgs::nav_msgs__rosidl_typesupport_cpp
   sensor_msgs::sensor_msgs__rosidl_typesupport_cpp
   nlohmann_json::nlohmann_json
   Threads::Threads)
@@ -64,6 +67,6 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_targets(export_chaos_skill HAS_LIBRARY_TARGET)
-ament_export_dependencies(chaos_core chaos_interfaces chaos_sdk sensor_msgs nlohmann_json Threads)
+ament_export_dependencies(chaos_core chaos_interfaces chaos_sdk geometry_msgs nav_msgs sensor_msgs nlohmann_json Threads)
 
 ament_package()

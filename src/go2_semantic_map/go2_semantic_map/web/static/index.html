@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Go2 FAST-LIVO2 &amp; 3D 语义地图可视化</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="brandDot"></span>
+      <strong>Go2 FAST-LIVO2</strong>
+      <span class="subtitle">Live Mapping &amp; 3D Semantic Graph</span>
+    </div>
+
+    <div class="controls-row">
+      <div class="tab-group">
+        <button id="tabLive" class="tab active">FAST-LIVO2 实时建图</button>
+        <button id="tab3d" class="tab">3D 语义 / 已保存地图</button>
+        <button id="tabProj" class="tab">Phase 0 投影核验</button>
+      </div>
+
+      <label class="inline-label hidden" id="mapSelectWrap">地图会话
+        <select id="mapSelect"></select>
+        <button id="reloadBtn" class="btn">刷新</button>
+      </label>
+
+      <div class="cam-group">
+        <button id="camPersp" class="btn btn-sm">透视</button>
+        <button id="camTop" class="btn btn-sm">俯视 2D</button>
+        <button id="camReset" class="btn btn-sm">重置视角</button>
+      </div>
+    </div>
+
+    <div class="status-pill" id="statusPill">连接中...</div>
+  </header>
+
+  <main class="workspace">
+    <!-- Main WebGL 3D viewport (shared by Live FAST-LIVO2 and 3D Semantic Map) -->
+    <section class="viewport-wrap" id="view3d">
+      <canvas id="glCanvas"></canvas>
+      <div id="labelLayer" class="label-layer"></div>
+
+      <div class="hud-bottom-left" id="statsHud">
+        左键旋转 · 右键/Shift 平移 · 滚轮缩放
+      </div>
+
+      <!-- Toolbar for Live FAST-LIVO2 mode -->
+      <div class="hud-top-left" id="liveBar">
+        <label>点云源
+          <select id="liveSourceSelect">
+            <option value="auto" selected>融合全景 (360°激光+真彩，不丢图)</option>
+            <option value="semantic">实时 3D 语义分割 (360° PTv3)</option>
+            <option value="panoptic">实时 3D 全景实例 (Stuff+Thing)</option>
+            <option value="rgb">仅真彩色 (37°相机视锥)</option>
+            <option value="lidar">仅 360° 激光 (高度着色)</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="chkLiveBoxes" checked /> 实时 3D 物体框</label>
+        <label><input type="checkbox" id="chkLiveVlm" checked /> VLM 航点与路线</label>
+        <label><input type="checkbox" id="chkLiveFollow" checked /> 跟随机器人</label>
+        <label><input type="checkbox" id="chkLivePath" checked /> 轨迹线</label>
+        <label class="slider-lbl">点大小
+          <input type="range" id="livePtSizeRange" min="1" max="6" step="0.5" value="2.5" />
+        </label>
+        <button id="liveSaveSemBtn" class="btn btn-sm btn-primary">保存语义图</button>
+        <button id="livePauseBtn" class="btn btn-sm">暂停</button>
+        <button id="liveClearBtn" class="btn btn-sm btn-danger">清空点云</button>
+        <span style="margin-left:6px;display:inline-flex;gap:4px;align-items:center;">
+          目标
+          <input id="goalX" type="number" step="0.2" value="6.8" style="width:52px;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" />
+          <input id="goalY" type="number" step="0.2" value="0.0" style="width:52px;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" />
+          <input id="goalZ" type="number" step="0.1" value="1.12" style="width:52px;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" />
+          <button id="sendGoalBtn" class="btn btn-sm btn-primary">发送导航</button>
+          <button id="goal2FBtn" class="btn btn-sm">爬上二层</button>
+          <button id="goal1FBtn" class="btn btn-sm">下回一层</button>
+        </span>
+        <span id="driveBar" style="margin-left:6px;display:inline-flex;gap:3px;align-items:center;" title="按住按钮或 W/A/S/D/Q/E 行驶，松开即停；空格急停">
+          遥控
+          <button class="btn btn-sm drive-btn" data-vx="1" data-wz="0">▲</button>
+          <button class="btn btn-sm drive-btn" data-vx="0" data-wz="1">⟲</button>
+          <button class="btn btn-sm drive-btn" data-vx="-1" data-wz="0">▼</button>
+          <button class="btn btn-sm drive-btn" data-vx="0" data-wz="-1">⟳</button>
+          <input id="driveSpeed" type="range" min="0.1" max="0.6" step="0.05" value="0.3" style="width:60px" />
+        </span>
+      </div>
+
+      <!-- Toolbar for Saved / Semantic Map mode -->
+      <div class="hud-top-left hidden" id="layerBar">
+        <label><input type="checkbox" id="chkBgCloud" checked /> 原始真彩色点云</label>
+        <label><input type="checkbox" id="chkSemCloud" /> 3D 语义着色</label>
+        <label><input type="checkbox" id="chkPanCloud" /> 3D 全景实例</label>
+        <label><input type="checkbox" id="chkObjects" checked /> 物体 3D 框</label>
+        <label><input type="checkbox" id="chkStructures" checked /> 结构框</label>
+        <label><input type="checkbox" id="chkObb" checked /> Yaw-OBB</label>
+        <label><input type="checkbox" id="chkEdges" /> 空间关系边</label>
+        <label><input type="checkbox" id="chkStandoff" /> 导航接近点</label>
+        <label><input type="checkbox" id="chkLabels" checked /> 3D 标签</label>
+        <label class="slider-lbl">点大小
+          <input type="range" id="ptSizeRange" min="1" max="6" step="0.5" value="2.5" />
+        </label>
+        <label class="slider-lbl">亮度
+          <input type="range" id="gainRange" min="0.8" max="3.0" step="0.1" value="1.5" />
+        </label>
+      </div>
+    </section>
+
+    <!-- Phase 0 Projection Verify gallery -->
+    <section class="proj-wrap hidden" id="viewProj">
+      <div class="proj-toolbar">
+        <button id="projPrev" class="btn">上一帧</button>
+        <span id="projCounter">0 / 0</span>
+        <button id="projNext" class="btn">下一帧</button>
+        <span class="proj-hint">检查 LiDAR 深度点（Turbo 色标）与图像边缘（门框、桌沿）是否重合</span>
+      </div>
+      <div class="proj-stage">
+        <img id="projImg" alt="Projection Overlay" />
+        <div id="projEmpty" class="empty-msg hidden">
+          当前地图目录未发现投影核验图（proj_verify/*.png）。请先运行 verify_projection 或 build_semantic_from_fast_livo2.sh。
+        </div>
+      </div>
+    </section>
+
+    <!-- Sidebar for Live FAST-LIVO2 mode -->
+    <aside class="sidebar" id="sidebarLive">
+      <div class="panel">
+        <div class="panel-header-row">
+          <span class="panel-title">Gemma4 E4B 具身导航 (VLM)</span>
+          <span class="vlm-badge idle" id="vlmGateBadge">待命</span>
+        </div>
+        <div class="search-row" style="margin-top:6px;">
+          <input id="vlmInstrInput" type="text" placeholder="输入导航指令，如: 穿过走廊走向敞开的门..." />
+          <button id="vlmSendBtn" class="btn btn-primary">下发</button>
+          <button id="vlmStopBtn" class="btn btn-danger">急停</button>
+        </div>
+        <div class="vlm-preset-row">
+          <button class="edge-chip vlm-preset" data-instr="穿过前方走廊走向敞开的门">走向前方门口</button>
+          <button class="edge-chip vlm-preset" data-instr="左侧有敞开走廊时先原地左转查看">左转探查</button>
+          <button class="edge-chip vlm-preset" data-instr="保持原地等待观察周围">原地待命</button>
+        </div>
+        <div class="kv-grid" style="margin-top:8px;">
+          <span class="k">当前指令</span><span class="v" id="vlmCurInstr">—</span>
+          <span class="k">VLM 耗时</span><span class="v" id="vlmLatency">—</span>
+          <span class="k">原始提议</span><span class="v" id="vlmRawWp">—</span>
+          <span class="k">安全航点</span><span class="v" id="vlmSafeWp">—</span>
+          <span class="k">决策依据</span><span class="v" id="vlmReason">—</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">FAST-LIVO2 实时状态</div>
+        <div class="kv-grid" id="liveMetrics">
+          <span class="k">ROS 2 桥接</span><span class="v" id="lmRos">检测中...</span>
+          <span class="k">建图状态</span><span class="v" id="lmState">等待话题...</span>
+          <span class="k">扫描频率</span><span class="v" id="lmHz">0.0 Hz</span>
+          <span class="k">RGB 点云</span><span class="v" id="lmRgbPts">0</span>
+          <span class="k">360° 激光</span><span class="v" id="lmLidarPts">0</span>
+          <span class="k">在线 3D 分割</span><span class="v" id="lmSemState">待机</span>
+          <span class="k">已识别实体</span><span class="v" id="lmSemObjs">0 物体 / 0 结构</span>
+          <span class="k">机器人位置</span><span class="v" id="lmPose">—</span>
+          <span class="k">航向 Yaw</span><span class="v" id="lmYaw">—</span>
+          <span class="k">轨迹点数</span><span class="v" id="lmPathLen">0</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header-row">
+          <span class="panel-title">实时相机画面</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <label style="font-size:11px;color:#94a3b8;cursor:pointer;">
+              <input type="checkbox" id="chkPreferVlmImg" checked /> VLM 刻度帧优先
+            </label>
+            <span class="entity-meta" id="liveImgSrc">等待图像...</span>
+          </div>
+        </div>
+        <div class="live-img-box">
+          <img id="liveCamImg" class="live-cam-img hidden" alt="Live Camera" />
+          <div id="liveCamEmpty" class="inspector-empty">
+            等待 /rgb_img 或 /camera_front/image_raw 图像流...
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header-row">
+          <span class="panel-title">URDF 可视化与传感器修改</span>
+          <select id="urdfModelSelect" style="background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 6px;font-size:12px;">
+            <option value="lingao" selected>Lingao 小车</option>
+            <option value="go2">Unitree Go2</option>
+            <option value="none">隐藏模型</option>
+          </select>
+        </div>
+        <div style="font-size:12px;color:#cbd5e1;display:grid;gap:6px;margin-top:6px;">
+          <div><strong>IMU / Mid-360 (base_to_imu)</strong></div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;">
+            <label>X <input id="imuX" type="number" step="0.01" value="0.14" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>Y <input id="imuY" type="number" step="0.01" value="0.0" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>Z <input id="imuZ" type="number" step="0.01" value="0.24" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>R <input id="imuR" type="number" step="0.05" value="0.0" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>P <input id="imuP" type="number" step="0.05" value="0.436" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>Yaw <input id="imuYaw" type="number" step="0.05" value="0.0" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+          </div>
+          <div><strong>前视相机 (base_to_camera_front)</strong></div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;">
+            <label>X <input id="camX" type="number" step="0.01" value="0.16" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>Y <input id="camY" type="number" step="0.01" value="0.0" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>Z <input id="camZ" type="number" step="0.01" value="0.15" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>R <input id="camR" type="number" step="0.05" value="0.0" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>P <input id="camP" type="number" step="0.05" value="0.0" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+            <label>Yaw <input id="camYaw" type="number" step="0.05" value="0.0" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:4px;padding:2px 4px;" /></label>
+          </div>
+          <div style="display:flex;gap:6px;margin-top:2px;">
+            <button id="urdfSaveBtn" class="btn btn-sm btn-primary">保存写入 Xacro</button>
+            <button id="urdfResetBtn" class="btn btn-sm">重置默认</button>
+          </div>
+          <div id="urdfStatus" style="color:#94a3b8;font-size:11px;">就绪（修改实时预览，点击保存持久化）</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">快速操作指南</div>
+        <div class="guide-box">
+          <p><strong>1. 启动 FAST-LIVO2 建图：</strong></p>
+          <code>./scripts/run_fast_livo2_mapping.sh</code>
+          <p style="margin-top:8px;"><strong>2. 建完图按一次 Ctrl+C 落盘，再跑 3D 语义：</strong></p>
+          <code>./scripts/build_semantic_from_fast_livo2.sh scene_01</code>
+          <p style="margin-top:8px;color:var(--muted);">
+            建图保存后的 PCD（<code>~/.ros/fast_livo2/Log/pcd/</code>）也会自动出现在「3D 语义 / 已保存地图」下拉列表里直接查看。
+          </p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Sidebar for Saved / Semantic Map mode -->
+    <aside class="sidebar hidden" id="sidebarSemantic">
+      <div class="panel">
+        <div class="panel-title">语义检索（开放词汇 / 标签）</div>
+        <div class="search-row">
+          <input id="queryInput" type="text" placeholder="如: fire extinguisher, chair, toolbox..." />
+          <button id="queryBtn" class="btn btn-primary">搜索</button>
+          <button id="clearQueryBtn" class="btn btn-sm">清除</button>
+        </div>
+        <div id="queryResults" class="query-results"></div>
+      </div>
+
+      <div class="panel inspector-panel" id="inspectorPanel">
+        <div class="panel-title">选中节点详情</div>
+        <div id="inspectorBody" class="inspector-empty">点击 3D 场景中的物体或右侧列表查看详情</div>
+      </div>
+
+      <div class="panel list-panel">
+        <div class="panel-header-row">
+          <span class="panel-title">场景图实体</span>
+          <div class="filter-pills">
+            <button class="pill active" data-filter="all">全部</button>
+            <button class="pill" data-filter="object">物体</button>
+            <button class="pill" data-filter="structure">结构</button>
+          </div>
+        </div>
+        <div id="entityList" class="entity-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

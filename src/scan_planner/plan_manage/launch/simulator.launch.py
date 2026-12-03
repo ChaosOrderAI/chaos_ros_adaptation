@@ -1,12 +1,22 @@
 """Native ROS 2 simulation for SCAN-Planner's deterministic regression setup."""
 
 import os
+import shutil
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+
+def _default_use_gpu() -> str:
+    has_gpu = (
+        os.path.exists("/dev/nvhost-gpu")
+        or os.path.exists("/dev/nvidia0")
+        or shutil.which("nvidia-smi") is not None
+    )
+    return "true" if has_gpu else "false"
 
 
 def _as_bool(value):
@@ -130,7 +140,7 @@ def generate_launch_description():
         [
             DeclareLaunchArgument("is_real_world", default_value="false"),
             DeclareLaunchArgument("sensor_type", default_value="lidar"),
-            DeclareLaunchArgument("use_gpu", default_value="false"),
+            DeclareLaunchArgument("use_gpu", default_value=_default_use_gpu()),
             DeclareLaunchArgument("use_pcd_map", default_value="false"),
             DeclareLaunchArgument("pcd_map_file", default_value=""),
             DeclareLaunchArgument("map_size_x", default_value="40.0"),

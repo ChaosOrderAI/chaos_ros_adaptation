@@ -7,6 +7,7 @@
 #include <future>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -239,7 +240,7 @@ std::optional<Capability> capability_of(const std::string & token)
   if (token == "takeoff" || token == "land" || token == "stop" || token == "hold") {
     return Capability::Motion;
   }
-  if (token == "navigate_to") {
+  if (token == "navigate_to" || token == "navigate_waypoint") {
     return Capability::Navigation;
   }
   if (token == "observe") {
@@ -389,6 +390,120 @@ void Executor::release_reservation()
   const std::lock_guard<std::mutex> guard(state_mutex_);
   busy_ = false;
   active_lease_token_.clear();
+  active_token_.clear();
+  active_source_.clear();
+}
+
+geometry_msgs::msg::PoseStamped Executor::parse_nav_target(const nlohmann::json & args) const
+{
+  geometry_msgs::msg::PoseStamped target;
+  target.header.frame_id = args.value("frame_id",
+    navigation_frame_.empty() ? robot_->base_frame() : navigation_frame_);
+  const double x = arg<double>(args, "x");
+  const double y = arg<double>(args, "y");
+  const double z = args.value("z", 0.0);
+  if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+    throw chaos::Rejected("skill_args.invalid", "navigation target coordinates must be finite");
+  }
+  target.pose.position.x = x;
+  target.pose.position.y = y;
+  target.pose.position.z = z;
+  if (args.contains("qw")) {
+    const double qx = args.value("qx", 0.0);
+    const double qy = args.value("qy", 0.0);
+    const double qz = args.value("qz", 0.0);
+    const double qw = args.value("qw", 1.0);
+    if (!std::isfinite(qx) || !std::isfinite(qy) || !std::isfinite(qz) || !std::isfinite(qw)) {
+      throw chaos::Rejected("skill_args.invalid", "navigation target quaternion must be finite");
+    }
+    target.pose.orientation.x = qx;
+    target.pose.orientation.y = qy;
+    target.pose.orientation.z = qz;
+    target.pose.orientation.w = qw;
+  } else {
+    const double yaw = args.value("yaw", 0.0);
+    if (!std::isfinite(yaw)) {
+      throw chaos::Rejected("skill_args.invalid", "navigation target yaw must be finite");
+    }
+    target.pose.orientation.w = std::cos(yaw / 2.0);
+    target.pose.orientation.z = std::sin(yaw / 2.0);
+  }
+  return target;
+}
+
+bool Executor::try_update_inflight(
+  const std::string & token, const nlohmann::json & arguments,
+  const SkillOrigin & origin, SkillOutcome & outcome)
+{
+  const auto * def = vocab_.find(token);
+  if (!def || !def->allow_inflight_update) {
+    return false;
+  }
+  {
+    const std::lock_guard<std::mutex> guard(state_mutex_);
+    if (!busy_ || cancel_requested_ || token != active_token_) {
+      return false;
+    }
+    // Only the source that started the running skill (with the same lease
+    // ownership) may update its target in flight; any other peer gets busy.
+    if (active_source_.empty() || origin.source != active_source_ ||
+      origin.control_token != active_lease_token_)
+    {
+      return false;
+    }
+    outcome.hub_state = hub_;
+  }
+
+  const auto ttl = start_ttl(origin.deadline_ns);
+  if (ttl.expired) {
+    outcome.success = false;
+    outcome.code = "skill.expired";
+    outcome.message = "the in-flight update expired before it was applied";
+    return true;
+  }
+
+  geometry_msgs::msg::PoseStamped target;
+  try {
+    target = parse_nav_target(arguments);
+  } catch (const chaos::Rejected & error) {
+    outcome.success = false;
+    outcome.code = error.code();
+    outcome.message = error.message();
+    return true;
+  } catch (const std::exception & error) {
+    outcome.success = false;
+    outcome.code = "skill_args.invalid";
+    outcome.message = error.what();
+    return true;
+  }
+
+  {
+    const std::lock_guard<std::mutex> guard(state_mutex_);
+    if (!busy_ || cancel_requested_ || token != active_token_ ||
+      origin.source != active_source_ || origin.control_token != active_lease_token_)
+    {
+      return false;
+    }
+    inflight_nav_target_ = target;
+    ++inflight_nav_revision_;
+    outcome.hub_state = hub_;
+  }
+
+  if (ports_ && ports_->has_planner_bridge()) {
+    std::string code;
+    std::string message;
+    if (!ports_->publish_planner_goal(target, code, message)) {
+      outcome.success = false;
+      outcome.code = code;
+      outcome.message = message;
+      return true;
+    }
+  }
+
+  outcome.success = true;
+  outcome.code = "skill.updated_inflight";
+  outcome.message = "updated active navigation target in flight";
+  return true;
 }
 
 SkillOutcome Executor::execute(
@@ -427,11 +542,16 @@ SkillOutcome Executor::execute(
       busy_ = true;
       cancel_requested_ = false;
       active_lease_token_ = origin.control_token;
+      active_token_ = token;
+      active_source_ = origin.source;
     }
   }
   if (interrupting) {
     // Do not take the reservation and do not write the exit hub. The skill
     // that is still running owns both; it leaves on the cancel path.
+    if (ports_ && ports_->has_planner_bridge()) {
+      ports_->cancel_planner();
+    }
     try {
       return run_stop_motion(on_feedback, held_token);
     } catch (const std::exception & error) {
@@ -487,6 +607,8 @@ SkillOutcome Executor::execute(
   try {
     if (token == "navigate_to") {
       outcome = run_navigate(arguments, on_feedback, control_token, ttl.seconds, renew);
+    } else if (token == "navigate_waypoint") {
+      outcome = run_navigate_waypoint(arguments, on_feedback, control_token, ttl.seconds, renew);
     } else if (token == "takeoff") {
       outcome = run_takeoff(arguments, on_feedback, control_token, ttl.seconds, renew);
     } else if (token == "land") {
@@ -537,27 +659,7 @@ SkillOutcome Executor::run_navigate(
   SkillOutcome outcome;
   outcome.hub_state = current_hub();
 
-  geometry_msgs::msg::PoseStamped target;
-  // The navigation frame is a property of the deployment, not the caller:
-  // default to the configured navigation frame, fall back to the asset's base
-  // frame only when the deployment did not name one.
-  target.header.frame_id = args.value("frame_id",
-    navigation_frame_.empty() ? robot_->base_frame() : navigation_frame_);
-  target.pose.position.x = arg<double>(args, "x");
-  target.pose.position.y = arg<double>(args, "y");
-  target.pose.position.z = args.value("z", 0.0);
-  if (args.contains("qw")) {
-    // A quaternion is passed through unchanged: a caller that has a full
-    // orientation must not lose it to a yaw conversion.
-    target.pose.orientation.x = args.value("qx", 0.0);
-    target.pose.orientation.y = args.value("qy", 0.0);
-    target.pose.orientation.z = args.value("qz", 0.0);
-    target.pose.orientation.w = args.value("qw", 1.0);
-  } else {
-    const double yaw = args.value("yaw", 0.0);
-    target.pose.orientation.w = std::cos(yaw / 2.0);
-    target.pose.orientation.z = std::sin(yaw / 2.0);
-  }
+  const geometry_msgs::msg::PoseStamped target = parse_nav_target(args);
 
   auto acceptance = robot_->navigate(
     target,
@@ -574,6 +676,316 @@ SkillOutcome Executor::run_navigate(
     [this](std::string & code, std::string & message) {return renew_lease(code, message);});
   outcome.hub_state = current_hub();
   return outcome;
+}
+
+SkillOutcome Executor::run_navigate_waypoint(
+  const nlohmann::json & args, const FeedbackFn & on_feedback,
+  const std::string & control_token, const std::optional<double> & goal_ttl,
+  bool renew)
+{
+  SkillOutcome outcome;
+  outcome.hub_state = current_hub();
+
+  const geometry_msgs::msg::PoseStamped initial_target = parse_nav_target(args);
+  {
+    const std::lock_guard<std::mutex> guard(state_mutex_);
+    inflight_nav_target_ = initial_target;
+    inflight_nav_revision_ = 1;
+  }
+  const std::optional<std::string> opt_token =
+    control_token.empty() ? std::nullopt : std::optional<std::string>(control_token);
+
+  auto target_yaw = [](const geometry_msgs::msg::PoseStamped & p) {
+    const auto & q = p.pose.orientation;
+    return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+  };
+  auto wrap_rad = [](double a) {
+    constexpr double kPi = 3.14159265358979323846;
+    while (a > kPi) {
+      a -= 2.0 * kPi;
+    }
+    while (a < -kPi) {
+      a += 2.0 * kPi;
+    }
+    return a;
+  };
+
+  if (ports_ && ports_->has_planner_bridge()) {
+    if (robot_->base_frame().empty()) {
+      try {
+        (void)robot_->describe().get();
+      } catch (const std::exception & error) {
+        outcome.code = "skill.describe_failed";
+        outcome.message = error.what();
+        return outcome;
+      }
+    }
+    if (!ports_->publish_planner_goal(initial_target, outcome.code, outcome.message)) {
+      return outcome;
+    }
+
+    const double max_linear_mps = std::clamp(args.value("max_linear_mps", 0.30), 0.01, 2.0);
+    const double max_angular_rps = std::clamp(args.value("max_angular_rps", 0.50), 0.01, 3.0);
+    const double xy_tolerance = std::max(0.05, args.value("xy_tolerance", 0.25));
+    const double yaw_tolerance = std::max(0.05, args.value("yaw_tolerance", 0.20));
+    const double timeout_s = std::max(0.5, args.value("timeout_s", 60.0));
+    const double twist_stale_s = std::max(0.05, args.value("twist_stale_s", 0.30));
+    const double velocity_valid_s = std::clamp(args.value("velocity_valid_s", 0.25), 0.05, 0.30);
+
+    auto goal_started = std::chrono::steady_clock::now();
+    auto next_renew = goal_started + kLeaseRenewAfter;
+    auto next_feedback = goal_started;
+    std::uint64_t seen_rev = 1;
+    geometry_msgs::msg::PoseStamped current_target = initial_target;
+    double baseline_dist = 0.0;
+    int settle_ticks = 0;
+
+    auto send_zero = [&]() {
+      try {
+        robot_->velocity(0.0, 0.0, 0.0, 0.0, 0.15, std::nullopt, opt_token);
+      } catch (const std::exception &) {
+      }
+    };
+
+    while (true) {
+      if (cancellation_requested()) {
+        ports_->cancel_planner();
+        send_zero();
+        outcome.code = "skill.cancelled";
+        outcome.message = "the skill was cancelled";
+        outcome.hub_state = current_hub();
+        return outcome;
+      }
+
+      const auto now = std::chrono::steady_clock::now();
+      if (renew && now >= next_renew) {
+        std::string code;
+        std::string message;
+        if (!renew_lease(code, message)) {
+          ports_->cancel_planner();
+          outcome.code = code;
+          outcome.message = message;
+          outcome.hub_state = current_hub();
+          return outcome;
+        }
+        next_renew = now + kLeaseRenewAfter;
+      }
+
+      {
+        const std::lock_guard<std::mutex> guard(state_mutex_);
+        if (inflight_nav_revision_ != seen_rev) {
+          seen_rev = inflight_nav_revision_;
+          current_target = inflight_nav_target_;
+          goal_started = now;
+          baseline_dist = 0.0;
+          settle_ticks = 0;
+        }
+      }
+
+      bool have_pose = false;
+      double px = 0.0;
+      double py = 0.0;
+      double pyaw = 0.0;
+      const auto ppose = ports_->read_planner_pose();
+      if (ppose.valid) {
+        have_pose = true;
+        px = ppose.x;
+        py = ppose.y;
+        pyaw = ppose.yaw;
+      } else if (const auto st = robot_->state(); st && st->pose_valid) {
+        have_pose = true;
+        px = st->pose.pose.position.x;
+        py = st->pose.pose.position.y;
+        const auto & q = st->pose.pose.orientation;
+        pyaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      }
+
+      double progress = 0.0;
+      if (have_pose) {
+        const double dist_xy = std::hypot(
+          current_target.pose.position.x - px,
+          current_target.pose.position.y - py);
+        const double dyaw = wrap_rad(target_yaw(current_target) - pyaw);
+        if (baseline_dist <= 1e-3) {
+          baseline_dist = std::max(dist_xy, xy_tolerance);
+        }
+        progress = std::clamp(1.0 - dist_xy / baseline_dist, 0.0, 0.99);
+        if (dist_xy <= xy_tolerance && std::fabs(dyaw) <= yaw_tolerance) {
+          ++settle_ticks;
+          if (settle_ticks >= 3) {
+            ports_->cancel_planner();
+            send_zero();
+            outcome.success = true;
+            outcome.code = "OK";
+            outcome.message = "reached waypoint";
+            outcome.hub_state = current_hub();
+            return outcome;
+          }
+        } else {
+          settle_ticks = 0;
+        }
+      }
+
+      const auto twist = ports_->read_planner_twist();
+      const auto now_mono_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        now.time_since_epoch()).count();
+      const double twist_age_s = twist.valid ?
+        static_cast<double>(now_mono_ns - twist.received_mono_ns) / 1e9 : 1e9;
+      if (twist.valid && twist_age_s >= -0.05 && twist_age_s <= twist_stale_s) {
+        double vx = twist.linear_x;
+        double vy = twist.linear_y;
+        const double v_norm = std::hypot(vx, vy);
+        if (v_norm > max_linear_mps) {
+          const double scale = max_linear_mps / v_norm;
+          vx *= scale;
+          vy *= scale;
+        }
+        const double wz = std::clamp(twist.angular_z, -max_angular_rps, max_angular_rps);
+        try {
+          robot_->velocity(vx, vy, 0.0, wz, velocity_valid_s, std::nullopt, opt_token);
+        } catch (const std::exception & error) {
+          ports_->cancel_planner();
+          outcome.code = "skill.velocity_failed";
+          outcome.message = error.what();
+          outcome.hub_state = current_hub();
+          return outcome;
+        }
+      }
+
+      if (on_feedback && now >= next_feedback) {
+        on_feedback({current_hub(), static_cast<float>(progress), "navigate_waypoint"});
+        next_feedback = now + std::chrono::milliseconds(200);
+      }
+
+      if (std::chrono::duration<double>(now - goal_started).count() > timeout_s) {
+        ports_->cancel_planner();
+        send_zero();
+        outcome.code = "nav.timeout";
+        outcome.message = "waypoint navigation timed out";
+        outcome.hub_state = current_hub();
+        return outcome;
+      }
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+
+  // Fallback when no external planner bridge is configured (e.g. mock runtime
+  // with built-in /navigation/to_pose action server): re-dispatch on revision
+  // updates while holding the same lease.
+  auto next_renew = std::chrono::steady_clock::now() + kLeaseRenewAfter;
+  while (true) {
+    geometry_msgs::msg::PoseStamped target;
+    std::uint64_t rev = 0;
+    {
+      const std::lock_guard<std::mutex> guard(state_mutex_);
+      target = inflight_nav_target_;
+      rev = inflight_nav_revision_;
+    }
+
+    auto acceptance = robot_->navigate(
+      target,
+      [on_feedback, this](chaos_interfaces::action::NavigatePose::Feedback fb) {
+        if (on_feedback) {
+          on_feedback({current_hub(), fb.progress, "navigate_waypoint"});
+        }
+      },
+      goal_ttl,
+      opt_token);
+
+    WaitFlags accept_flags;
+    poll_until_ready(
+      acceptance, renew, [this]() {return cancellation_requested();},
+      [this](std::string & code, std::string & message) {return renew_lease(code, message);},
+      [] {}, accept_flags);
+
+    std::shared_ptr<chaos_sdk::Robot::NavigationTask> task;
+    try {
+      task = acceptance.get();
+    } catch (const std::exception & error) {
+      outcome.code = "skill.internal_error";
+      outcome.message = error.what();
+      return outcome;
+    }
+    if (!task) {
+      outcome.code = "skill.goal_rejected";
+      outcome.message = "navigate_waypoint goal was rejected";
+      return outcome;
+    }
+    if (accept_flags.cancel_requested || cancellation_requested()) {
+      try {task->cancel();} catch (const std::exception &) {}
+      outcome.code = "skill.cancelled";
+      outcome.message = "the skill was cancelled";
+      return outcome;
+    }
+    if (!accept_flags.fail_code.empty()) {
+      try {task->cancel();} catch (const std::exception &) {}
+      outcome.code = accept_flags.fail_code;
+      outcome.message = accept_flags.fail_message;
+      return outcome;
+    }
+
+    auto result_future = task->result();
+    bool superseded = false;
+    while (result_future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+      if (cancellation_requested()) {
+        try {task->cancel();} catch (const std::exception &) {}
+        result_future.wait_for(std::chrono::milliseconds(500));
+        outcome.code = "skill.cancelled";
+        outcome.message = "the skill was cancelled";
+        return outcome;
+      }
+      {
+        const std::lock_guard<std::mutex> guard(state_mutex_);
+        if (inflight_nav_revision_ != rev) {
+          superseded = true;
+        }
+      }
+      if (superseded) {
+        try {task->cancel();} catch (const std::exception &) {}
+        result_future.wait_for(std::chrono::milliseconds(500));
+        break;
+      }
+      if (renew && std::chrono::steady_clock::now() >= next_renew) {
+        std::string code;
+        std::string message;
+        if (!renew_lease(code, message)) {
+          try {task->cancel();} catch (const std::exception &) {}
+          outcome.code = code;
+          outcome.message = message;
+          return outcome;
+        }
+        next_renew = std::chrono::steady_clock::now() + kLeaseRenewAfter;
+      }
+    }
+    if (superseded) {
+      continue;
+    }
+
+    try {
+      const auto result = result_future.get();
+      if (result.code == rclcpp_action::ResultCode::CANCELED) {
+        outcome.code = "skill.cancelled";
+        outcome.message = "the skill was cancelled";
+        return outcome;
+      }
+      if (!result.result) {
+        outcome.code = "skill.internal_error";
+        outcome.message = "the action returned no result";
+        return outcome;
+      }
+      outcome.success =
+        result.code == rclcpp_action::ResultCode::SUCCEEDED && result.result->success;
+      outcome.code = result.result->code;
+      outcome.message = result.result->message;
+      outcome.hub_state = current_hub();
+      return outcome;
+    } catch (const std::exception & error) {
+      outcome.code = "skill.internal_error";
+      outcome.message = error.what();
+      return outcome;
+    }
+  }
 }
 
 SkillOutcome Executor::run_takeoff(

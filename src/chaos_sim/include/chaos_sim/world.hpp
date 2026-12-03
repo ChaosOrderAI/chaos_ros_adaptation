@@ -53,6 +53,8 @@ class World {
   std::size_t sceneGeoms() const;
   bool setTargets(const std::vector<std::string>& names,
                   const std::vector<double>& positions, std::string& error);
+  bool setVelocityTargets(const std::vector<std::string>& names,
+                          const std::vector<double>& velocities, std::string& error);
   void hold();  // Capture actual joint positions; never rewrites physical state.
   void holdRobot(std::size_t index);
   void reset();

@@ -18,6 +18,8 @@ which is included as part of this source code package.
 #include "preprocess.h"
 #include <cv_bridge/cv_bridge.hpp>
 #include <functional>
+#include <deque>
+#include <mutex>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -127,10 +129,10 @@ public:
   bool raycast_en = false;
   int lidar_en = 1;
   bool is_first_frame = false;
-  int grid_size, patch_size, grid_n_width, grid_n_height, patch_pyrimid_level;
-  double outlier_threshold;
-  double plot_time;
-  int frame_cnt;
+  int grid_size = 5, patch_size = 8, grid_n_width = 0, grid_n_height = 17, patch_pyrimid_level = 3;
+  double outlier_threshold = 1000.0;
+  double plot_time = -10.0;
+  int frame_cnt = 6;
   double img_time_offset = 0.0;
   deque<PointCloudXYZI::Ptr> lid_raw_data_buffer;
   deque<double> lid_header_time_buffer;
@@ -182,6 +184,23 @@ public:
   rclcpp::SubscriptionBase::SharedPtr sub_pcl;
   rclcpp::SubscriptionBase::SharedPtr sub_imu;
   rclcpp::SubscriptionBase::SharedPtr sub_img;
+  rclcpp::SubscriptionBase::SharedPtr sub_wheel_odom;
+
+  // ---- Wheel odometry (body-frame velocity) measurement update, applied after the LiDAR ESIKF ----
+  struct WheelSample { double t; double vx, vy, wz; };
+  bool wheel_odom_en = false;
+  std::string wheel_odom_topic = "/lingao/odom";
+  M3D wheel_R_bi = M3D::Identity();   // IMU frame -> base frame rotation
+  V3D wheel_p_bi = V3D::Zero();       // IMU origin expressed in base frame
+  V3D wheel_sigma = V3D(0.05, 0.10, 0.10);  // velocity noise (x, y, z) [m/s] in base frame
+  double wheel_gate = 16.0;           // Mahalanobis^2 gate (3 dof)
+  double wheel_max_age = 0.25;        // max |t_odom - t_lio| [s]
+  std::deque<WheelSample> wheel_buf;
+  std::mutex wheel_mtx;
+  size_t wheel_used = 0, wheel_rejected = 0, wheel_stale = 0;
+  void wheel_odom_cbk(const nav_msgs::msg::Odometry::ConstSharedPtr &msg);
+  bool wheelSampleAt(double t, WheelSample &out);
+  void applyWheelOdomUpdate(StatesGroup &state, double t_lio);
   Pub<PointCloud2> pubLaserCloudFullRes;
   Pub<PointCloud2> pubLaserCloudRGB;
   Pub<PointCloud2> pubSubVisualMap;
@@ -197,5 +216,8 @@ public:
   double aver_time_icp = 0;
   double aver_time_map_inre = 0;
   bool colmap_output_en = false;
+  size_t last_compacted_rgb_ = 0;
+  size_t last_compacted_xyzi_ = 0;
+  bool pcd_save_cap_warned_ = false;
 };
 #endif

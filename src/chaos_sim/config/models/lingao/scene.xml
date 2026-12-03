@@ -1,0 +1,64 @@
+<mujoco model="lingao_mini_ugv">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast"/>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
+      markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+    <material name="chassis_yellow" rgba="1.0 0.812 0.0 1.0"/>
+    <material name="wheel_dark" rgba="0.25 0.25 0.28 1.0"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 4" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="groundplane" friction="1.0 0.005 0.0001"/>
+
+    <body name="base_link" pos="0 0 0.055">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0.055" mass="20.0" diaginertia="0.3 0.4 0.5"/>
+      <geom name="chassis" type="box" pos="0 0 0.055" size="0.2225 0.14 0.05" material="chassis_yellow"
+        friction="0.5 0.005 0.0001"/>
+
+      <body name="front_left_wheel_link" pos="0.12 0.1665 0">
+        <joint name="front_left_wheel" type="hinge" axis="0 1 0" damping="0.05"/>
+        <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.003 0.002"/>
+        <geom name="front_left_wheel_geom" type="cylinder" size="0.055 0.015" euler="1.5707963 0 0"
+          material="wheel_dark" friction="1.2 0.005 0.0001"/>
+      </body>
+
+      <body name="front_right_wheel_link" pos="0.12 -0.1665 0">
+        <joint name="front_right_wheel" type="hinge" axis="0 1 0" damping="0.05"/>
+        <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.003 0.002"/>
+        <geom name="front_right_wheel_geom" type="cylinder" size="0.055 0.015" euler="1.5707963 0 0"
+          material="wheel_dark" friction="1.2 0.005 0.0001"/>
+      </body>
+
+      <body name="rear_left_wheel_link" pos="-0.12 0.1665 0">
+        <joint name="rear_left_wheel" type="hinge" axis="0 1 0" damping="0.05"/>
+        <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.003 0.002"/>
+        <geom name="rear_left_wheel_geom" type="cylinder" size="0.055 0.015" euler="1.5707963 0 0"
+          material="wheel_dark" friction="1.2 0.005 0.0001"/>
+      </body>
+
+      <body name="rear_right_wheel_link" pos="-0.12 -0.1665 0">
+        <joint name="rear_right_wheel" type="hinge" axis="0 1 0" damping="0.05"/>
+        <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.003 0.002"/>
+        <geom name="rear_right_wheel_geom" type="cylinder" size="0.055 0.015" euler="1.5707963 0 0"
+          material="wheel_dark" friction="1.2 0.005 0.0001"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="front_left_wheel" joint="front_left_wheel" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
+    <motor name="front_right_wheel" joint="front_right_wheel" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
+    <motor name="rear_left_wheel" joint="rear_left_wheel" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
+    <motor name="rear_right_wheel" joint="rear_right_wheel" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
+  </actuator>
+
+  <keyframe>
+    <key name="home" qpos="0 0 0.055 1 0 0 0 0 0 0 0"/>
+  </keyframe>
+</mujoco>

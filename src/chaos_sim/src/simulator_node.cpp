@@ -3,6 +3,7 @@
 #include <mujoco/mujoco.h>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
@@ -49,7 +50,11 @@ struct Instance {
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub;
   rclcpp::Publisher<DiagnosticArray>::SharedPtr diagnostic_pub;
   rclcpp::Subscription<JointState>::SharedPtr targets;
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset;
+  bool diff_drive = false;
+  double wheel_radius = 0.055;
+  double wheel_track = 0.333;
   Clock::time_point last_command{};
   bool command_active = false;
   uint64_t accepted = 0, rejected = 0, timed_out = 0;
@@ -101,6 +106,9 @@ class SimulatorNode final : public rclcpp::Node {
       std::unique_ptr<Simulation> simulation;
       std::string name, ns;
       std::unordered_map<std::string, std::string> robot_namespaces;
+      bool diff_drive = false;
+      double wheel_radius = 0.055;
+      double wheel_track = 0.333;
     };
     std::vector<Loaded> loaded;
     loaded.reserve(entries.size());
@@ -141,7 +149,10 @@ class SimulatorNode final : public rclcpp::Node {
       if (std::abs(timestep_us - 1000.0) > 1e-6 && std::abs(timestep_us - 2000.0) > 1e-6)
         throw std::invalid_argument("only model timesteps of 1ms or 2ms are supported");
       minimum_us = std::min(minimum_us, static_cast<int>(std::llround(timestep_us)));
-      Loaded item{std::move(simulation), name, ns, {}};
+      Loaded item{std::move(simulation), name, ns, {},
+                  entry.value("control_mode", std::string()) == "diff_drive",
+                  entry.value("wheel_radius", 0.055),
+                  entry.value("wheel_track", 0.333)};
       // Optional explicit per-robot namespaces for a multi-root model. Any
       // body left out falls back to the default nested scheme.
       if (entry.contains("robot_namespaces")) {
@@ -163,7 +174,8 @@ class SimulatorNode final : public rclcpp::Node {
           static_cast<int>(std::llround(simulation.world->timestep() * 1e6)) / minimum_us;
       const auto robots = simulation.world->robotCount();
       if (robots == 1) {
-        addInstance(simulation, -1, entry.name, entry.ns, names, namespaces, name_pattern, ns_pattern);
+        addInstance(simulation, -1, entry.name, entry.ns, names, namespaces, name_pattern, ns_pattern,
+                    entry.diff_drive, entry.wheel_radius, entry.wheel_track);
       } else {
         for (std::size_t robot = 0; robot < robots; ++robot) {
           const auto &body = simulation.world->robotName(robot);
@@ -177,7 +189,8 @@ class SimulatorNode final : public rclcpp::Node {
             ns += "/" + body;
           }
           addInstance(simulation, static_cast<int>(robot), body, ns, names, namespaces,
-                      name_pattern, ns_pattern);
+                      name_pattern, ns_pattern, entry.diff_drive, entry.wheel_radius,
+                      entry.wheel_track);
         }
       }
       simulations_.push_back(std::move(entry.simulation));
@@ -205,7 +218,8 @@ class SimulatorNode final : public rclcpp::Node {
  private:
   void addInstance(Simulation &simulation, int robot, const std::string &name, const std::string &ns,
                    std::set<std::string> &names, std::set<std::string> &namespaces,
-                   const std::regex &name_pattern, const std::regex &ns_pattern) {
+                   const std::regex &name_pattern, const std::regex &ns_pattern,
+                   bool diff_drive, double wheel_radius, double wheel_track) {
     if (!std::regex_match(name, name_pattern) || !std::regex_match(ns, ns_pattern) ||
         !names.insert(name).second || !namespaces.insert(ns).second)
       throw std::invalid_argument("robot names and absolute namespaces must be valid and unique");
@@ -214,6 +228,9 @@ class SimulatorNode final : public rclcpp::Node {
     instance->robot = robot;
     instance->name = name;
     instance->ns = ns;
+    instance->diff_drive = diff_drive;
+    instance->wheel_radius = wheel_radius;
+    instance->wheel_track = wheel_track;
     if (robot >= 0) instance->prefix = name + "/";
     instances_.push_back(std::move(instance));
     initialize(*instances_.back());
@@ -273,6 +290,30 @@ class SimulatorNode final : public rclcpp::Node {
         RCLCPP_WARN_THROTTLE(get_logger(), steady_clock_, 1000, "%s target rejected: %s",
                              instance.name.c_str(), error.c_str());
       });
+    if (instance.diff_drive) {
+      if (instance.wheel_radius <= 0.0 || !std::isfinite(instance.wheel_radius) ||
+          instance.wheel_track <= 0.0 || !std::isfinite(instance.wheel_track)) {
+        throw std::invalid_argument("diff_drive requires positive finite wheel_radius and wheel_track");
+      }
+      instance.cmd_vel = create_subscription<geometry_msgs::msg::Twist>(
+          instance.ns + "/cmd_vel", rclcpp::QoS(10),
+          [this, &instance](geometry_msgs::msg::Twist::ConstSharedPtr message) {
+            std::string error;
+            if (paused_) {
+              error = "simulation paused";
+            } else if (!std::isfinite(message->linear.x) || !std::isfinite(message->angular.z)) {
+              error = "cmd_vel linear.x and angular.z must be finite";
+            } else if (applyDiffDrive(instance, message->linear.x, message->angular.z, error)) {
+              instance.last_command = Clock::now();
+              instance.command_active = true;
+              ++instance.accepted;
+              return;
+            }
+            ++instance.rejected;
+            RCLCPP_WARN_THROTTLE(get_logger(), steady_clock_, 1000, "%s cmd_vel rejected: %s",
+                                 instance.name.c_str(), error.c_str());
+          });
+    }
     instance.reset = create_service<std_srvs::srv::Trigger>(instance.ns + "/reset",
       [this, &instance](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
                        std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
@@ -297,13 +338,30 @@ class SimulatorNode final : public rclcpp::Node {
     return world.setTargets(instance.prefixed, message.position, error);
   }
 
+  bool applyDiffDrive(Instance &instance, double linear_x, double angular_z, std::string &error) {
+    const double v_left = (linear_x - angular_z * instance.wheel_track * 0.5) / instance.wheel_radius;
+    const double v_right = (linear_x + angular_z * instance.wheel_track * 0.5) / instance.wheel_radius;
+    const std::vector<std::string> names = {
+        instance.prefix + "front_left_wheel",
+        instance.prefix + "rear_left_wheel",
+        instance.prefix + "front_right_wheel",
+        instance.prefix + "rear_right_wheel",
+    };
+    return worldOf(instance).setVelocityTargets(names, {v_left, v_left, v_right, v_right}, error);
+  }
+
   void tick() {
     const auto steady_now = Clock::now();
     if (!paused_) {
       for (auto &instance : instances_) {
         if (instance->command_active && steady_now - instance->last_command >= command_timeout_) {
-          if (instance->robot < 0) worldOf(*instance).hold();
-          else worldOf(*instance).holdRobot(static_cast<std::size_t>(instance->robot));
+          if (instance->diff_drive) {
+            std::string ignored;
+            applyDiffDrive(*instance, 0.0, 0.0, ignored);
+          } else {
+            if (instance->robot < 0) worldOf(*instance).hold();
+            else worldOf(*instance).holdRobot(static_cast<std::size_t>(instance->robot));
+          }
           instance->command_active = false;
           ++instance->timed_out;
         }

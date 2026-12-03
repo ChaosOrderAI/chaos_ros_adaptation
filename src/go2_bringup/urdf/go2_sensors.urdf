@@ -1,39 +1,307 @@
 <?xml version="1.0"?>
 <robot name="go2_sensors">
-  <!-- Extrinsics below are placeholders. Replace them with the measured mounts. -->
-  <!-- base_link: the Mid-360 built-in IMU, i.e. the FAST-LIVO2 body frame.
-       odom -> base_link comes from the estimator.
-       trunk: centre of the Go2 trunk. Body boxes, footprints and the stair
-       planner's stance height are defined here. -->
+  <!-- Sensor frames required by FAST-LIVO2, go2_slam_backend, go2_terrain_planner, and scan_planner:
+       base_link: Mid-360 built-in IMU (FAST-LIVO2 body frame).
+       trunk:     Unitree Go2 trunk centre (body boxes, stair planner, and articulated Go2 URDF root). -->
   <link name="base_link"/>
-  <link name="trunk"/>
   <link name="livox_frame"/>
   <link name="camera_front"/>
   <link name="thermal_frame"/>
 
-  <!-- Factory IMU-to-lidar offset, the same as extrinsic_T in
-       fast_livo2/config/go2_mid360.yaml. Keep the two in sync. -->
+  <material name="go2_gray"><color rgba="0.672 0.692 0.774 1.0"/></material>
+  <material name="go2_metal"><color rgba="0.88 0.92 0.94 1.0"/></material>
+  <material name="go2_dark"><color rgba="0.14 0.15 0.17 1.0"/></material>
+
+  <!-- Factory IMU-to-lidar offset; must match fast_livo2/config/go2_mid360.yaml and scan_planner.yaml -->
   <joint name="base_to_livox" type="fixed">
     <parent link="base_link"/>
     <child link="livox_frame"/>
     <origin xyz="-0.011 -0.02329 0.04412" rpy="0 0 0"/>
   </joint>
-  <!-- PLACEHOLDER. Trunk centre in the IMU frame. Derived from the earlier
-       placeholder lidar mount of 0.30 m ahead of and 0.15 m above the trunk
-       centre. This is the one transform to measure for the body boxes. -->
+
   <joint name="base_to_trunk" type="fixed">
     <parent link="base_link"/>
     <child link="trunk"/>
     <origin xyz="-0.311 -0.02329 -0.10588" rpy="0 0 0"/>
   </joint>
+
   <joint name="trunk_to_camera" type="fixed">
     <parent link="trunk"/>
     <child link="camera_front"/>
     <origin xyz="0.32 0.0 0.12" rpy="0 0 0"/>
   </joint>
+
   <joint name="trunk_to_thermal" type="fixed">
     <parent link="trunk"/>
     <child link="thermal_frame"/>
     <origin xyz="0.32 0.0 0.08" rpy="0 0.4 0"/>
+  </joint>
+
+  <!-- Official Unitree Go2 URDF body & 12-DOF leg kinematics (BSD-3-Clause, unitreerobotics/unitree_ros) -->
+  <link name="trunk">
+    <inertial>
+      <origin xyz="0.021112 0 -0.005366" rpy="0 0 0"/>
+      <mass value="6.921"/>
+      <inertia ixx="0.02448" ixy="0.00012166" ixz="0.0014849" iyy="0.098077" iyz="-0.0000312" izz="0.107"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/base_combined.obj"/></geometry>
+      <material name="go2_gray"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.3762 0.0935 0.114"/></geometry>
+    </collision>
+  </link>
+
+  <link name="Head_upper">
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><cylinder radius="0.05" length="0.09"/></geometry></collision>
+  </link>
+  <joint name="Head_upper_joint" type="fixed">
+    <origin xyz="0.285 0 0.01" rpy="0 0 0"/>
+    <parent link="trunk"/>
+    <child link="Head_upper"/>
+  </joint>
+
+  <link name="Head_lower">
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><sphere radius="0.047"/></geometry></collision>
+  </link>
+  <joint name="Head_lower_joint" type="fixed">
+    <origin xyz="0.008 0 -0.07" rpy="0 0 0"/>
+    <parent link="Head_upper"/>
+    <child link="Head_lower"/>
+  </joint>
+
+  <!-- Front Left Leg (FL) -->
+  <link name="FL_hip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/hip_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 0.08 0" rpy="1.5707963 0 0"/><geometry><cylinder length="0.04" radius="0.046"/></geometry></collision>
+  </link>
+  <joint name="FL_hip_joint" type="revolute">
+    <origin xyz="0.1934 0.0465 0" rpy="0 0 0"/>
+    <parent link="trunk"/>
+    <child link="FL_hip"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="FL_thigh">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/thigh_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 0 -0.1065" rpy="0 1.5707963 0"/><geometry><box size="0.213 0.0245 0.034"/></geometry></collision>
+  </link>
+  <joint name="FL_thigh_joint" type="revolute">
+    <origin xyz="0 0.0955 0" rpy="0 0 0"/>
+    <parent link="FL_hip"/>
+    <child link="FL_thigh"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="FL_calf">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/calf_combined.obj"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <collision><origin xyz="0.008 0 -0.1065" rpy="0 0 0"/><geometry><cylinder length="0.213" radius="0.013"/></geometry></collision>
+  </link>
+  <joint name="FL_calf_joint" type="revolute">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="FL_thigh"/>
+    <child link="FL_calf"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="15.7"/>
+  </joint>
+
+  <link name="FL_foot">
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><sphere radius="0.022"/></geometry></collision>
+  </link>
+  <joint name="FL_foot_fixed" type="fixed">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="FL_calf"/>
+    <child link="FL_foot"/>
+  </joint>
+
+  <!-- Front Right Leg (FR) -->
+  <link name="FR_hip">
+    <visual>
+      <origin xyz="0 0 0" rpy="3.14159265 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/hip_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 -0.08 0" rpy="1.5707963 0 0"/><geometry><cylinder length="0.04" radius="0.046"/></geometry></collision>
+  </link>
+  <joint name="FR_hip_joint" type="revolute">
+    <origin xyz="0.1934 -0.0465 0" rpy="0 0 0"/>
+    <parent link="trunk"/>
+    <child link="FR_hip"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="FR_thigh">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/thigh_mirror_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 0 -0.1065" rpy="0 1.5707963 0"/><geometry><box size="0.213 0.0245 0.034"/></geometry></collision>
+  </link>
+  <joint name="FR_thigh_joint" type="revolute">
+    <origin xyz="0 -0.0955 0" rpy="0 0 0"/>
+    <parent link="FR_hip"/>
+    <child link="FR_thigh"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="FR_calf">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/calf_mirror_combined.obj"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <collision><origin xyz="0.008 0 -0.1065" rpy="0 0 0"/><geometry><cylinder length="0.213" radius="0.013"/></geometry></collision>
+  </link>
+  <joint name="FR_calf_joint" type="revolute">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="FR_thigh"/>
+    <child link="FR_calf"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="15.7"/>
+  </joint>
+
+  <link name="FR_foot">
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><sphere radius="0.022"/></geometry></collision>
+  </link>
+  <joint name="FR_foot_fixed" type="fixed">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="FR_calf"/>
+    <child link="FR_foot"/>
+  </joint>
+
+  <!-- Rear Left Leg (RL) -->
+  <link name="RL_hip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 3.14159265 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/hip_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 0.08 0" rpy="1.5707963 0 0"/><geometry><cylinder length="0.04" radius="0.046"/></geometry></collision>
+  </link>
+  <joint name="RL_hip_joint" type="revolute">
+    <origin xyz="-0.1934 0.0465 0" rpy="0 0 0"/>
+    <parent link="trunk"/>
+    <child link="RL_hip"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="RL_thigh">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/thigh_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 0 -0.1065" rpy="0 1.5707963 0"/><geometry><box size="0.213 0.0245 0.034"/></geometry></collision>
+  </link>
+  <joint name="RL_thigh_joint" type="revolute">
+    <origin xyz="0 0.0955 0" rpy="0 0 0"/>
+    <parent link="RL_hip"/>
+    <child link="RL_thigh"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.5236" upper="4.5379" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="RL_calf">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/calf_combined.obj"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <collision><origin xyz="0.008 0 -0.1065" rpy="0 0 0"/><geometry><cylinder length="0.213" radius="0.013"/></geometry></collision>
+  </link>
+  <joint name="RL_calf_joint" type="revolute">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="RL_thigh"/>
+    <child link="RL_calf"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="15.7"/>
+  </joint>
+
+  <link name="RL_foot">
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><sphere radius="0.022"/></geometry></collision>
+  </link>
+  <joint name="RL_foot_fixed" type="fixed">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="RL_calf"/>
+    <child link="RL_foot"/>
+  </joint>
+
+  <!-- Rear Right Leg (RR) -->
+  <link name="RR_hip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 3.14159265"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/hip_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 -0.08 0" rpy="1.5707963 0 0"/><geometry><cylinder length="0.04" radius="0.046"/></geometry></collision>
+  </link>
+  <joint name="RR_hip_joint" type="revolute">
+    <origin xyz="-0.1934 -0.0465 0" rpy="0 0 0"/>
+    <parent link="trunk"/>
+    <child link="RR_hip"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="RR_thigh">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/thigh_mirror_combined.obj"/></geometry>
+      <material name="go2_metal"/>
+    </visual>
+    <collision><origin xyz="0 0 -0.1065" rpy="0 1.5707963 0"/><geometry><box size="0.213 0.0245 0.034"/></geometry></collision>
+  </link>
+  <joint name="RR_thigh_joint" type="revolute">
+    <origin xyz="0 -0.0955 0" rpy="0 0 0"/>
+    <parent link="RR_hip"/>
+    <child link="RR_thigh"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.5236" upper="4.5379" effort="23.7" velocity="30.1"/>
+  </joint>
+
+  <link name="RR_calf">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://go2_bringup/meshes/calf_mirror_combined.obj"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <collision><origin xyz="0.008 0 -0.1065" rpy="0 0 0"/><geometry><cylinder length="0.213" radius="0.013"/></geometry></collision>
+  </link>
+  <joint name="RR_calf_joint" type="revolute">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="RR_thigh"/>
+    <child link="RR_calf"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="15.7"/>
+  </joint>
+
+  <link name="RR_foot">
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><sphere radius="0.022"/></geometry></collision>
+  </link>
+  <joint name="RR_foot_fixed" type="fixed">
+    <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+    <parent link="RR_calf"/>
+    <child link="RR_foot"/>
   </joint>
 </robot>

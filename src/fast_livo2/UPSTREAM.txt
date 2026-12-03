@@ -38,3 +38,10 @@ Changes made in this package (ROS 2 Jazzy port):
 - The VIO projection Jacobian includes the radial-tangential distortion
   derivative (PinholeCamera::distortionJacobian). Upstream used a pinhole
   Jacobian even when world2cam() applied distortion.
+- Bounded VIO sparse map & PCD save memory on 16 GB platforms:
+  VIOManager::pruneVisualMap() evicts visual voxels outside local_map.half_map_size,
+  prunes stale non-reference Feature observations (which retain full-frame cv::Mat
+  buffers via refcounting), caps visual point frame age (150 frames) and per-voxel
+  count (12), and frees Warp* entries on warp_map clear. LIVMapper compacts
+  pcl_wait_save / pcl_wait_save_intensity incrementally with VoxelGrid every 400k
+  new points when pcd_save.interval < 0 instead of holding all raw scans until exit.

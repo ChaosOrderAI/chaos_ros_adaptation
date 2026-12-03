@@ -6,7 +6,7 @@ scan_planner_node:
     # 3 = /initial_path 路由引导（terrain_planner 以 odom 系发布）。
     fsm.navi_mode: 3
     fsm.thresh_replan: 1.0
-    fsm.thresh_no_replan: 0.1
+    fsm.thresh_no_replan: 0.25
     fsm.planning_horizon: 3.5
     fsm.emergency_time: 1.0
     fsm.fail_safe: true
@@ -70,7 +70,6 @@ scan_planner_node:
     manager.max_acc: 0.5
     # B 样条时间重分配的容差比例（上游 planner.yaml 是 0.5）。末端检查
     # 用同一个放宽后的限值，否则优化器按放宽限值求出的轨迹会被末端检查拒掉。
-    manager.feasibility_tolerance: 0.1
     manager.max_jerk: 4.0
     manager.control_points_distance: 0.2
     manager.feasibility_tolerance: 0.5
@@ -80,7 +79,7 @@ scan_planner_node:
     optimization.lambda_collision: 1.0
     optimization.lambda_feasibility: 0.1
     optimization.lambda_fitness: 1.0
-    optimization.dist0: 0.2
+    optimization.dist0: 0.35
     optimization.max_vel: 0.75
     optimization.max_acc: 0.5
     # 轨迹末端的可行性检查（按轴，和 B 样条的 checkFeasibility 一致）：

@@ -139,3 +139,25 @@ TEST(Capability, ParsesEveryDeclaredFamily)
   EXPECT_STREQ(chaos_skill::to_string(chaos_skill::Capability::Motion), "motion");
   EXPECT_STREQ(chaos_skill::to_string(chaos_skill::Capability::Communication), "communication");
 }
+
+TEST(Vocabulary, ParsesAllowInflightUpdateFlag)
+{
+  const auto doc = nlohmann::json::parse(R"json({
+    "hub_states": ["idle"],
+    "skills": [
+      {"token": "navigate_waypoint", "entry_hub": "idle", "exit_hub": "idle",
+       "capability": "navigation", "allow_inflight_update": true},
+      {"token": "navigate_to", "entry_hub": "idle", "exit_hub": "idle",
+       "capability": "navigation"}
+    ]
+  })json");
+  const auto vocab = chaos_skill::Vocabulary::from_json(doc);
+  ASSERT_NE(vocab.find("navigate_waypoint"), nullptr);
+  EXPECT_TRUE(vocab.find("navigate_waypoint")->allow_inflight_update);
+  ASSERT_NE(vocab.find("navigate_to"), nullptr);
+  EXPECT_FALSE(vocab.find("navigate_to")->allow_inflight_update);
+
+  const auto planner_doc = vocab.planner_document();
+  EXPECT_TRUE(planner_doc["skills"][0]["allow_inflight_update"].get<bool>());
+  EXPECT_FALSE(planner_doc["skills"][1]["allow_inflight_update"].get<bool>());
+}

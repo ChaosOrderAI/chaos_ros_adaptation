@@ -122,6 +122,23 @@ void LIVMapper::readParameters(rclcpp::Node &nh)
   livo::param(nh, "publish.pub_effect_point_en", pub_effect_point_en, false);
   livo::param(nh, "publish.dense_map_en", dense_map_en, false);
 
+  livo::param(nh, "wheel_odom.enable", wheel_odom_en, false);
+  livo::param(nh, "wheel_odom.topic", wheel_odom_topic, std::string("/lingao/odom"));
+  {
+    vector<double> w_p, w_rpy, w_sig;
+    livo::param(nh, "wheel_odom.imu_in_base_xyz", w_p, vector<double>{0.14, 0.0, 0.24});
+    livo::param(nh, "wheel_odom.imu_in_base_rpy", w_rpy, vector<double>{0.0, 0.436, 0.0});
+    livo::param(nh, "wheel_odom.sigma_xyz", w_sig, vector<double>{0.05, 0.10, 0.10});
+    livo::param(nh, "wheel_odom.gate", wheel_gate, 16.0);
+    livo::param(nh, "wheel_odom.max_age", wheel_max_age, 0.25);
+    if (w_p.size() == 3) wheel_p_bi = V3D(w_p[0], w_p[1], w_p[2]);
+    if (w_rpy.size() == 3)
+      // R_bi maps IMU-frame vectors into the base frame (URDF joint base_link -> imu_link).
+      wheel_R_bi = (Eigen::AngleAxisd(w_rpy[2], V3D::UnitZ()) * Eigen::AngleAxisd(w_rpy[1], V3D::UnitY()) *
+                    Eigen::AngleAxisd(w_rpy[0], V3D::UnitX())).toRotationMatrix();
+    if (w_sig.size() == 3) wheel_sigma = V3D(w_sig[0], w_sig[1], w_sig[2]);
+  }
+
   p_pre->blind_sqr = p_pre->blind * p_pre->blind;
 
   livo::param(nh, "common.img_compressed", img_compressed, false);
@@ -201,6 +218,10 @@ void LIVMapper::initializeComponents()
   vio_manager->patch_pyrimid_level = patch_pyrimid_level;
   vio_manager->exposure_estimate_en = exposure_estimate_en;
   vio_manager->colmap_output_en = colmap_output_en;
+  vio_manager->visual_map_half_size = std::max(
+      15.0,
+      static_cast<double>(voxelmap_manager->config_setting_.half_map_size) *
+          voxelmap_manager->config_setting_.max_voxel_size_);
   // The camera is only needed by VIO. LIO-only configs may leave it out.
   if (img_en)
   {
@@ -256,6 +277,10 @@ void LIVMapper::initializeSubscribersAndPublishers()
   };
   sub_pcl = node_->create_subscription<PointCloud2>(lid_topic, sensor_qos(200), std::bind(&LIVMapper::standard_pcl_cbk, this, std::placeholders::_1));
   sub_imu = node_->create_subscription<sensor_msgs::msg::Imu>(imu_topic, sensor_qos(4000), std::bind(&LIVMapper::imu_cbk, this, std::placeholders::_1));
+  if (wheel_odom_en)
+    sub_wheel_odom = node_->create_subscription<nav_msgs::msg::Odometry>(
+        wheel_odom_topic, rclcpp::SensorDataQoS().keep_last(200),
+        std::bind(&LIVMapper::wheel_odom_cbk, this, std::placeholders::_1));
   if (img_en && img_compressed)
     sub_img = node_->create_subscription<sensor_msgs::msg::CompressedImage>(img_topic, sensor_qos(200), std::bind(&LIVMapper::compressed_img_cbk, this, std::placeholders::_1));
   else if (img_en)
@@ -393,6 +418,81 @@ void LIVMapper::handleVIO()
             << _state.bias_a.transpose() << " " << V3D(_state.inv_expo_time, 0, 0).transpose() << " " << feats_undistort->points.size() << std::endl;
 }
 
+void LIVMapper::wheel_odom_cbk(const nav_msgs::msg::Odometry::ConstSharedPtr &msg)
+{
+  WheelSample s{stamp_sec(msg->header.stamp), msg->twist.twist.linear.x, msg->twist.twist.linear.y, msg->twist.twist.angular.z};
+  std::lock_guard<std::mutex> lk(wheel_mtx);
+  if (!wheel_buf.empty() && s.t < wheel_buf.back().t) wheel_buf.clear();  // clock jump
+  wheel_buf.push_back(s);
+  while (wheel_buf.size() > 400) wheel_buf.pop_front();
+}
+
+// Linear interpolation between the two wheel samples bracketing t; fails if the nearest one is too far.
+bool LIVMapper::wheelSampleAt(double t, WheelSample &out)
+{
+  std::lock_guard<std::mutex> lk(wheel_mtx);
+  if (wheel_buf.empty()) return false;
+  if (t <= wheel_buf.front().t) { out = wheel_buf.front(); return (wheel_buf.front().t - t) <= wheel_max_age; }
+  if (t >= wheel_buf.back().t)  { out = wheel_buf.back();  return (t - wheel_buf.back().t) <= wheel_max_age; }
+  for (size_t i = 1; i < wheel_buf.size(); i++)
+  {
+    if (wheel_buf[i].t >= t)
+    {
+      const WheelSample &a = wheel_buf[i - 1], &b = wheel_buf[i];
+      double dt = b.t - a.t;
+      if (dt > 2.0 * wheel_max_age) return false;
+      double k = dt > 1e-6 ? (t - a.t) / dt : 0.0;
+      out = {t, a.vx + k * (b.vx - a.vx), a.vy + k * (b.vy - a.vy), a.wz + k * (b.wz - a.wz)};
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Body-frame velocity measurement for a ground vehicle:
+ *   v_base = R_bi * R_wi^T * v_w - w x p_bi   (w = [0,0,wz] in base frame)
+ *   z = [vx_odom, vy_odom, 0]     (vz = 0: non-holonomic constraint on slopes too, since R_wi has pitch)
+ * Error-state convention follows StatesGroup::operator+= : R <- R * Exp(dtheta), v <- v + dv. */
+void LIVMapper::applyWheelOdomUpdate(StatesGroup &state, double t_lio)
+{
+  WheelSample w;
+  if (!wheelSampleAt(t_lio, w))
+  {
+    if ((++wheel_stale % 50) == 1) ROS_WARN("[ WHEEL ] no wheel odom within %.2fs of LIO time (stale count %zu)", wheel_max_age, wheel_stale);
+    return;
+  }
+  const M3D Rwi_T = state.rot_end.transpose();
+  const V3D vb_imu = Rwi_T * state.vel_end;           // IMU velocity in IMU frame
+  const V3D wxp(-w.wz * wheel_p_bi.y(), w.wz * wheel_p_bi.x(), 0.0);
+  const V3D h = wheel_R_bi * vb_imu - wxp;
+  const V3D z(w.vx, w.vy, 0.0);
+  const V3D r = z - h;
+
+  Eigen::Matrix<double, 3, DIM_STATE> H;
+  H.setZero();
+  M3D skew;
+  skew << SKEW_SYM_MATRX(vb_imu);
+  H.block<3, 3>(0, 0) = wheel_R_bi * skew;
+  H.block<3, 3>(0, 7) = wheel_R_bi * Rwi_T;
+
+  M3D Rn = M3D::Zero();
+  for (int i = 0; i < 3; i++) Rn(i, i) = wheel_sigma[i] * wheel_sigma[i];
+  const Eigen::Matrix<double, DIM_STATE, 3> PHt = state.cov * H.transpose();
+  const M3D S = H * PHt + Rn;
+  const double maha = r.transpose() * S.inverse() * r;
+  if (maha > wheel_gate)
+  {
+    if ((++wheel_rejected % 20) == 1) ROS_WARN("[ WHEEL ] innovation rejected (maha^2=%.1f, r=[%.2f %.2f %.2f]); rejected=%zu used=%zu", maha, r.x(), r.y(), r.z(), wheel_rejected, wheel_used);
+    return;
+  }
+  const Eigen::Matrix<double, DIM_STATE, 3> K = PHt * S.inverse();
+  const Eigen::Matrix<double, DIM_STATE, 1> dx = K * r;
+  state += dx;
+  state.cov = state.cov - K * S * K.transpose();
+  state.cov = 0.5 * (state.cov + state.cov.transpose());
+  if ((++wheel_used % 100) == 1) std::cout << "[ WHEEL ] used=" << wheel_used << " rejected=" << wheel_rejected << " v_odom=" << w.vx << " r=" << r.transpose() << std::endl;
+}
+
 void LIVMapper::handleLIO() 
 {    
   euler_cur = RotMtoEuler(_state.rot_end);
@@ -428,6 +528,7 @@ void LIVMapper::handleLIO()
   double t1 = omp_get_wtime();
 
   voxelmap_manager->StateEstimation(state_propagat);
+  if (wheel_odom_en && !p_imu->imu_need_init) applyWheelOdomUpdate(voxelmap_manager->state_, LidarMeasures.last_lio_update_time);
   _state = voxelmap_manager->state_;
   _pv_list = voxelmap_manager->pv_list_;
 
@@ -820,6 +921,12 @@ void LIVMapper::standard_pcl_cbk(const PointCloud2::ConstSharedPtr &msg)
     return;
   }
 
+  constexpr size_t kMaxLidarBuffer = 100;
+  while (lid_raw_data_buffer.size() >= kMaxLidarBuffer)
+  {
+    lid_raw_data_buffer.pop_front();
+    if (!lid_header_time_buffer.empty()) lid_header_time_buffer.pop_front();
+  }
   lid_raw_data_buffer.push_back(ptr);
   lid_header_time_buffer.push_back(cur_head_time);
   last_timestamp_lidar = cur_head_time;
@@ -840,7 +947,12 @@ void LIVMapper::imu_cbk(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
 
   if (fabs(last_timestamp_lidar - timestamp) > 0.5 && (!ros_driver_fix_en))
   {
-    ROS_WARN("IMU and LiDAR not synced! delta time: %lf .\n", last_timestamp_lidar - timestamp);
+    static double last_sync_warn_t = -1.0;
+    if (last_sync_warn_t < 0.0 || fabs(timestamp - last_sync_warn_t) >= 1.0)
+    {
+      last_sync_warn_t = timestamp;
+      ROS_WARN("IMU and LiDAR not synced! delta time: %lf .\n", last_timestamp_lidar - timestamp);
+    }
   }
 
   if (ros_driver_fix_en) timestamp += std::round(last_timestamp_lidar - timestamp);
@@ -867,6 +979,8 @@ void LIVMapper::imu_cbk(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
 
   last_timestamp_imu = timestamp;
 
+  constexpr size_t kMaxImuBuffer = 4000;
+  while (imu_buffer.size() >= kMaxImuBuffer) imu_buffer.pop_front();
   imu_buffer.push_back(msg);
   // cout<<"got imu: "<<timestamp<<" imu size "<<imu_buffer.size()<<endl;
   mtx_buffer.unlock();
@@ -945,6 +1059,12 @@ void LIVMapper::push_image(double stamp, const std::function<cv::Mat()> &decode)
     ROS_ERROR("Image could not be decoded");
     mtx_buffer.unlock();
     return;
+  }
+  constexpr size_t kMaxImgBuffer = 30;
+  while (img_buffer.size() >= kMaxImgBuffer)
+  {
+    img_buffer.pop_front();
+    if (!img_time_buffer.empty()) img_time_buffer.pop_front();
   }
   img_buffer.push_back(img_cur);
   img_time_buffer.push_back(img_time_correct);
@@ -1305,11 +1425,51 @@ void LIVMapper::publish_frame_world(const Pub<PointCloud2> &pubLaserCloudFullRes
       case 0: /** world frame **/
         if (slam_mode_ == LIVO)
         {
-          *pcl_wait_save += *laserCloudWorldRGB;
+          constexpr size_t kMaxSavePoints = 3000000;
+          if (pcl_wait_save->size() < kMaxSavePoints)
+          {
+            *pcl_wait_save += *laserCloudWorldRGB;
+            if (pcd_save_interval < 0 && filter_size_pcd > 0.0 &&
+                pcl_wait_save->size() >= last_compacted_rgb_ + 400000)
+            {
+              PointCloudXYZRGB::Ptr filtered(new PointCloudXYZRGB());
+              pcl::VoxelGrid<PointTypeRGB> vf;
+              vf.setInputCloud(pcl_wait_save);
+              vf.setLeafSize(filter_size_pcd, filter_size_pcd, filter_size_pcd);
+              vf.filter(*filtered);
+              pcl_wait_save.swap(filtered);
+              last_compacted_rgb_ = pcl_wait_save->size();
+            }
+          }
+          else if (!pcd_save_cap_warned_)
+          {
+            pcd_save_cap_warned_ = true;
+            ROS_WARN("pcl_wait_save reached kMaxSavePoints (%zu); further points will not be accumulated.", kMaxSavePoints);
+          }
         }
         else
         {
-          *pcl_wait_save_intensity += *pcl_w_wait_pub;
+          constexpr size_t kMaxSavePoints = 3000000;
+          if (pcl_wait_save_intensity->size() < kMaxSavePoints)
+          {
+            *pcl_wait_save_intensity += *pcl_w_wait_pub;
+            if (pcd_save_interval < 0 && filter_size_pcd > 0.0 &&
+                pcl_wait_save_intensity->size() >= last_compacted_xyzi_ + 400000)
+            {
+              PointCloudXYZI::Ptr filtered(new PointCloudXYZI());
+              pcl::VoxelGrid<PointType> vf;
+              vf.setInputCloud(pcl_wait_save_intensity);
+              vf.setLeafSize(filter_size_pcd, filter_size_pcd, filter_size_pcd);
+              vf.filter(*filtered);
+              pcl_wait_save_intensity.swap(filtered);
+              last_compacted_xyzi_ = pcl_wait_save_intensity->size();
+            }
+          }
+          else if (!pcd_save_cap_warned_)
+          {
+            pcd_save_cap_warned_ = true;
+            ROS_WARN("pcl_wait_save_intensity reached kMaxSavePoints (%zu); further points will not be accumulated.", kMaxSavePoints);
+          }
         }
         if(LidarMeasures.lio_vio_flg == LIO || LidarMeasures.lio_vio_flg == LO) scan_wait_num++;
         break;

@@ -787,7 +787,8 @@ std::shared_future<chaos_interfaces::srv::Stop::Response> Robot::stop(
 std::string Robot::velocity(
   double x, double y, double z, double yaw,
   std::optional<double> valid_for_s,
-  std::optional<std::string> request_id)
+  std::optional<std::string> request_id,
+  std::optional<std::string> lease_token)
 {
   std::string token;
   std::string frame;
@@ -799,10 +800,14 @@ std::string Robot::velocity(
     if (impl_->closed) {
       throw ClientClosedError("the SDK client is closed");
     }
-    if (impl_->lease_token.empty()) {
-      throw std::invalid_argument("Acquire control and await its successful response first");
+    if (lease_token.has_value() && !lease_token->empty()) {
+      token = *lease_token;
+    } else {
+      if (impl_->lease_token.empty()) {
+        throw std::invalid_argument("Acquire control and await its successful response first");
+      }
+      token = impl_->lease_token;
     }
-    token = impl_->lease_token;
     frame = impl_->base_frame;
     command_timeout = impl_->command_timeout_s;
     publisher = impl_->velocity_pub;

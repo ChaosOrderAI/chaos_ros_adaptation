@@ -26,6 +26,7 @@ namespace scan_planner
     double time_increase_;
     double last_time_inc_;
     double last_progress_time_;
+    double last_target_time_{0.0};
 
     GlobalTrajData(/* args */) {}
 
@@ -46,6 +47,7 @@ namespace scan_planner
       time_increase_ = 0.0;
       last_time_inc_ = 0.0;
       last_progress_time_ = 0.0;
+      last_target_time_ = 0.0;
     }
 
     void setLocalTraj(UniformBspline traj, double local_ts, double local_te, double time_inc)

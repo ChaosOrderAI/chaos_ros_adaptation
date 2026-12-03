@@ -39,7 +39,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
 
-namespace chaos_thermal_fusion
+namespace chaos_sensors
 {
 
 class At600SplitNode : public rclcpp::Node
@@ -100,7 +100,8 @@ private:
   {
     fd_ = ::open(device_.c_str(), O_RDWR | O_NONBLOCK);
     if (fd_ < 0) {
-      RCLCPP_ERROR(get_logger(), "open %s: %s", device_.c_str(), std::strerror(errno));
+      RCLCPP_ERROR_THROTTLE(
+        get_logger(), *get_clock(), 5000, "open %s: %s", device_.c_str(), std::strerror(errno));
       return false;
     }
 
@@ -204,9 +205,27 @@ private:
   {
     cv::Mat mono;
     while (!stop_ && rclcpp::ok()) {
+      if (fd_ < 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (stop_ || !rclcpp::ok()) {
+          break;
+        }
+        if (openDevice()) {
+          RCLCPP_INFO(get_logger(), "AT600 reconnected on %s", device_.c_str());
+        } else {
+          closeDevice();
+        }
+        continue;
+      }
+
       pollfd pfd{fd_, POLLIN, 0};
       const int ready = ::poll(&pfd, 1, 200);
       if (ready < 0 && errno == EINTR) {
+        continue;
+      }
+      if (ready > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+        RCLCPP_WARN(get_logger(), "AT600 USB disconnected (revents=0x%x), will reconnect...", pfd.revents);
+        closeDevice();
         continue;
       }
       if (ready <= 0 || !(pfd.revents & POLLIN)) {
@@ -217,6 +236,11 @@ private:
       buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
       buf.memory = V4L2_MEMORY_MMAP;
       if (::ioctl(fd_, VIDIOC_DQBUF, &buf) < 0) {
+        if (errno == ENODEV || errno == EIO) {
+          RCLCPP_WARN(get_logger(), "AT600 VIDIOC_DQBUF: %s, reconnecting...", std::strerror(errno));
+          closeDevice();
+          continue;
+        }
         if (errno != EAGAIN) {
           RCLCPP_WARN_THROTTLE(
             get_logger(), *get_clock(), 2000, "VIDIOC_DQBUF: %s", std::strerror(errno));
@@ -227,6 +251,11 @@ private:
         processFrame(buf, mono);
       }
       if (::ioctl(fd_, VIDIOC_QBUF, &buf) < 0) {
+        if (errno == ENODEV || errno == EIO) {
+          RCLCPP_WARN(get_logger(), "AT600 VIDIOC_QBUF: %s, reconnecting...", std::strerror(errno));
+          closeDevice();
+          continue;
+        }
         RCLCPP_WARN_THROTTLE(
           get_logger(), *get_clock(), 2000, "VIDIOC_QBUF: %s", std::strerror(errno));
       }
@@ -323,13 +352,13 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr visible_pub_;
 };
 
-}  // namespace chaos_thermal_fusion
+}  // namespace chaos_sensors
 
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   try {
-    rclcpp::spin(std::make_shared<chaos_thermal_fusion::At600SplitNode>());
+    rclcpp::spin(std::make_shared<chaos_sensors::At600SplitNode>());
   } catch (const std::exception & err) {
     RCLCPP_FATAL(rclcpp::get_logger("at600_split_node"), "%s", err.what());
     rclcpp::shutdown();

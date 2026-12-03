@@ -43,8 +43,8 @@ struct World::Impl {
   std::vector<std::string> names;
   std::unordered_map<std::string, std::size_t> indices;
   std::vector<int> joints, qpos_indices, dof_indices;
-  std::vector<double> targets, candidate;
-  std::vector<std::uint8_t> seen;
+  std::vector<double> targets, vel_targets, candidate;
+  std::vector<std::uint8_t> seen, vel_mode;
 
   const Robot& robot(std::size_t index) const {
     if (index >= robots.size()) throw std::out_of_range("robot index");
@@ -146,8 +146,10 @@ struct World::Impl {
       require(!robot.actuators.empty(), "Each floating root needs an actuator");
     }
     targets.resize(m->nu);
+    vel_targets.resize(m->nu);
     candidate.resize(m->nu);
     seen.resize(m->nu);
+    vel_mode.resize(m->nu);
     home_key = mj_name2id(m, mjOBJ_KEY, "home");
     data.reset(mj_makeData(m));
     if (!data) throw std::runtime_error("Cannot allocate MuJoCo data");
@@ -203,6 +205,35 @@ bool World::setTargets(const std::vector<std::string>& names,
     w.candidate[a] = positions[i];
   }
   w.targets.swap(w.candidate);
+  for (std::size_t a = 0; a < w.seen.size(); ++a) {
+    if (w.seen[a]) w.vel_mode[a] = 0;
+  }
+  error.clear();
+  return true;
+}
+
+bool World::setVelocityTargets(const std::vector<std::string>& names,
+                               const std::vector<double>& velocities, std::string& error) {
+  auto& w = *impl_;
+  if (names.empty() || names.size() != velocities.size() || names.size() > w.names.size()) {
+    error = "Velocity targets require matching nonempty name/velocity arrays of at most nu entries";
+    return false;
+  }
+  std::copy(w.vel_targets.begin(), w.vel_targets.end(), w.candidate.begin());
+  std::fill(w.seen.begin(), w.seen.end(), 0);
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    const auto found = w.indices.find(names[i]);
+    if (found == w.indices.end()) { error = "Unknown joint: " + names[i]; return false; }
+    const auto a = found->second;
+    if (w.seen[a]) { error = "Duplicate joint: " + names[i]; return false; }
+    if (!std::isfinite(velocities[i])) { error = "Non-finite velocity: " + names[i]; return false; }
+    w.seen[a] = 1;
+    w.candidate[a] = velocities[i];
+  }
+  w.vel_targets.swap(w.candidate);
+  for (std::size_t a = 0; a < w.seen.size(); ++a) {
+    if (w.seen[a]) w.vel_mode[a] = 1;
+  }
   error.clear();
   return true;
 }
@@ -210,7 +241,11 @@ bool World::setTargets(const std::vector<std::string>& names,
 void World::hold() {
   auto& w = *impl_;
   w.checkFinite();
-  for (std::size_t a = 0; a < w.targets.size(); ++a) w.targets[a] = w.data->qpos[w.qpos_indices[a]];
+  for (std::size_t a = 0; a < w.targets.size(); ++a) {
+    w.vel_mode[a] = 0;
+    w.vel_targets[a] = 0;
+    w.targets[a] = w.data->qpos[w.qpos_indices[a]];
+  }
 }
 
 void World::holdRobot(std::size_t index) {
@@ -218,6 +253,8 @@ void World::holdRobot(std::size_t index) {
   const auto& robot = w.robot(index);
   w.checkFinite();
   for (const int actuator : robot.actuators) {
+    w.vel_mode[actuator] = 0;
+    w.vel_targets[actuator] = 0;
     w.targets[actuator] = w.data->qpos[w.qpos_indices[actuator]];
   }
 }
@@ -260,6 +297,8 @@ void World::resetRobot(std::size_t index) {
     d->qacc[dof] = 0;
     d->qfrc_applied[dof] = 0;
     d->ctrl[actuator] = 0;
+    w.vel_mode[actuator] = 0;
+    w.vel_targets[actuator] = 0;
     w.targets[actuator] = d->qpos[position];
   }
   mj_forward(m, d);
@@ -270,8 +309,10 @@ void World::step() {
   auto& w = *impl_;
   w.checkFinite();
   for (std::size_t a = 0; a < w.targets.size(); ++a) {
-    double torque = w.kp * (w.targets[a] - w.data->qpos[w.qpos_indices[a]]) -
-                    w.kd * w.data->qvel[w.dof_indices[a]];
+    double torque = w.vel_mode[a]
+        ? w.kd * (w.vel_targets[a] - w.data->qvel[w.dof_indices[a]])
+        : w.kp * (w.targets[a] - w.data->qpos[w.qpos_indices[a]]) -
+              w.kd * w.data->qvel[w.dof_indices[a]];
     if (!std::isfinite(torque)) throw std::runtime_error("Non-finite PD torque");
     if (w.model->actuator_ctrllimited[a]) {
       torque = std::clamp(torque, w.model->actuator_ctrlrange[2 * a],

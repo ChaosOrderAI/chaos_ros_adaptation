@@ -18,8 +18,15 @@ size_t write_cb(char * ptr, size_t size, size_t nmemb, void * userdata)
 
 }  // namespace
 
-LlamaClient::LlamaClient(std::string endpoint, std::chrono::milliseconds timeout)
-: endpoint_(std::move(endpoint)), timeout_(timeout)
+LlamaClient::LlamaClient(
+  std::string endpoint,
+  std::chrono::milliseconds timeout,
+  std::string model,
+  std::string api_key)
+: endpoint_(std::move(endpoint)),
+  timeout_(timeout),
+  model_(model.empty() ? std::string("gemma-4-e4b") : std::move(model)),
+  api_key_(std::move(api_key))
 {
   if (!endpoint_.empty() && endpoint_.back() == '/') {
     endpoint_.pop_back();
@@ -35,14 +42,20 @@ LlamaClient::Response LlamaClient::chat(
   Response response;
   const auto started = std::chrono::steady_clock::now();
 
+  nlohmann::json formatted_user_content;
+  if (user_content.is_string() || user_content.is_array()) {
+    formatted_user_content = user_content;
+  } else {
+    // A planner state snapshot is an object; OpenAI chat-completions expects
+    // either a string or a content-part array (text / image_url / input_audio).
+    formatted_user_content = user_content.dump();
+  }
+
   nlohmann::json request = {
-    {"model", "gemma-4-e4b"},
+    {"model", model_},
     {"messages", nlohmann::json::array({
         {{"role", "system"}, {"content", system_prompt}},
-        // Chat-completions requires content to be a string. The planner snapshot
-        // is an object; an object is rejected by a spec-compliant server.
-        {{"role", "user"}, {"content", user_content.is_string() ?
-            user_content.get<std::string>() : user_content.dump()}},
+        {{"role", "user"}, {"content", std::move(formatted_user_content)}},
       })},
     {"stream", false},
   };
@@ -75,6 +88,11 @@ LlamaClient::Response LlamaClient::chat(
 
   struct curl_slist * headers = nullptr;
   headers = curl_slist_append(headers, "Content-Type: application/json");
+  std::string auth_header;
+  if (!api_key_.empty()) {
+    auth_header = "Authorization: Bearer " + api_key_;
+    headers = curl_slist_append(headers, auth_header.c_str());
+  }
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
   const CURLcode rc = curl_easy_perform(curl);

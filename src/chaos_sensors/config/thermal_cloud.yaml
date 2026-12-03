@@ -1,0 +1,47 @@
+# Default 3D thermal point-cloud projection parameters (IRay AT600 + Livox Mid-360S).
+# Extrinsic convention matches fast_livo2:
+#   p_imu = extrinsic_R * p_lidar + extrinsic_T
+#   p_ir  = Rcl * p_lidar + Pcl
+thermal_cloud_node:
+  ros__parameters:
+    thermal_topic: "/thermal/image_raw"
+    odom_topic: "/aft_mapped_to_init"
+    cloud_topic: "/cloud_registered"
+    output_cloud_topic: "/cloud_registered_thermal"
+    output_image_topic: "/thermal/image_colored"
+
+    colormap: "inferno"
+    auto_low_percentile: 2.0
+    auto_high_percentile: 98.5
+    min_thermal_intensity: 0.0
+    max_sync_diff_sec: 0.20
+    thermal_time_offset_sec: 0.0
+
+    # Livox Mid-360 factory IMU-to-LiDAR offset
+    extrinsic_T: [-0.011, -0.02329, 0.04412]
+    extrinsic_R: [1.0, 0.0, 0.0,
+                  0.0, 1.0, 0.0,
+                  0.0, 0.0, 1.0]
+
+    # Calibrated 2026-11-27 via 3D thermal feature PnP (5 clean inliers, outlier #3 rejected):
+    # Reproj RMSE = 1.18 px, LiDAR RPY rel AT600 = [+0.14, +24.80, +0.40] deg.
+    Rcl: [-0.006395, -0.999979, -0.000570,
+           0.419507, -0.002165, -0.907750,
+           0.907730, -0.006044,  0.419512]
+    Pcl: [0.09473, -0.00460, -0.04133]
+
+    # IRay AT600 thermal half (256x192, 12 um pixel, 3.2 mm lens)
+    cam_width: 256
+    cam_height: 192
+    cam_fx: 280.0
+    cam_fy: 280.0
+    cam_cx: 128.0
+    cam_cy: 96.0
+    cam_d0: 0.0
+    cam_d1: 0.0
+    cam_d2: 0.0
+    cam_d3: 0.0
+    cam_d4: 0.0
+    min_depth: 0.35
+    max_depth: 40.0
+    border_margin: 1

@@ -20,6 +20,9 @@ VIOManager::VIOManager()
 VIOManager::~VIOManager()
 {
   delete visual_submap;
+  delete cam;
+  cam = nullptr;
+  pinhole_cam = nullptr;
   for (auto& pair : warp_map) delete pair.second;
   warp_map.clear();
   for (auto& pair : feat_map) delete pair.second;
@@ -40,7 +43,9 @@ void VIOManager::setLidarToCameraExtrinsic(vector<double> &R, vector<double> &P)
 
 void VIOManager::initializeVIO()
 {
+  if (cam == nullptr) throw std::runtime_error("VIOManager::initializeVIO requires a camera model");
   visual_submap = new SubSparseMap;
+  pinhole_cam = dynamic_cast<livo::PinholeCamera*>(cam);
 
   fx = cam->fx();
   fy = cam->fy();
@@ -127,7 +132,6 @@ void VIOManager::initializeVIO()
 
   if(colmap_output_en)
   {
-    pinhole_cam = dynamic_cast<livo::PinholeCamera*>(cam);
     fout_colmap.open(DEBUG_FILE_DIR("Colmap/sparse/0/images.txt"), ios::out);
     fout_colmap << "# Image list with two lines of data per image:\n";
     fout_colmap << "#   IMAGE_ID, QW, QX, QY, QZ, TX, TY, TZ, CAMERA_ID, NAME\n";
@@ -378,7 +382,11 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
 
   float voxel_size = 0.5;
 
-  if (!normal_en) warp_map.clear();
+  if (!normal_en)
+  {
+    for (auto &pair : warp_map) delete pair.second;
+    warp_map.clear();
+  }
 
   cv::Mat depth_img = cv::Mat::zeros(height, width, CV_32FC1);
   float *it = (float *)depth_img.data;
@@ -973,6 +981,10 @@ void VIOManager::updateVisualMapPoints(cv::Mat img)
       ftr_new->id_ = new_frame_->id_;
       ftr_new->inv_expo_time_ = state->inv_expo_time;
       pt->addFrameRef(ftr_new);
+    }
+    else
+    {
+      delete[] patch_temp;
     }
   }
   printf("[ VIO ] Update %d points in visual submap\n", update_num);
@@ -1771,6 +1783,84 @@ V3F VIOManager::getInterpolatedPixel(cv::Mat img, V2D pc)
   return pixel;
 }
 
+void VIOManager::pruneVisualMap(const V3D &center)
+{
+  if (feat_map.empty() || new_frame_ == nullptr) return;
+  visual_submap->reset();
+
+  const int cur_id = new_frame_->id_;
+  const int nonref_max_age = std::max(30, visual_max_frame_age / 2);
+  constexpr double kVoxelSize = 0.5;
+
+  for (auto it = feat_map.begin(); it != feat_map.end(); )
+  {
+    const double wx = (static_cast<double>(it->first.x) + 0.5) * kVoxelSize;
+    const double wy = (static_cast<double>(it->first.y) + 0.5) * kVoxelSize;
+    const double wz = (static_cast<double>(it->first.z) + 0.5) * kVoxelSize;
+
+    if (std::abs(wx - center.x()) > visual_map_half_size ||
+        std::abs(wy - center.y()) > visual_map_half_size ||
+        std::abs(wz - center.z()) > visual_map_half_size)
+    {
+      delete it->second;
+      it = feat_map.erase(it);
+      continue;
+    }
+
+    auto &pts = it->second->voxel_points;
+    size_t write_idx = 0;
+    for (size_t i = 0; i < pts.size(); ++i)
+    {
+      VisualPoint *pt = pts[i];
+      if (pt == nullptr) continue;
+
+      int freshest_id = -1;
+      for (auto f_it = pt->obs_.begin(); f_it != pt->obs_.end(); )
+      {
+        Feature *ftr = *f_it;
+        if (ftr->id_ > freshest_id) freshest_id = ftr->id_;
+        const bool is_ref = (pt->has_ref_patch_ && pt->ref_patch == ftr);
+        if (!is_ref && pt->obs_.size() > 1 && (cur_id - ftr->id_) > nonref_max_age)
+        {
+          delete ftr;
+          f_it = pt->obs_.erase(f_it);
+        }
+        else
+        {
+          ++f_it;
+        }
+      }
+
+      if (pt->obs_.empty() || (cur_id - freshest_id) > visual_max_frame_age)
+      {
+        delete pt;
+      }
+      else
+      {
+        pts[write_idx++] = pt;
+      }
+    }
+    pts.resize(write_idx);
+
+    if (pts.size() > visual_max_pts_per_voxel)
+    {
+      const size_t drop = pts.size() - visual_max_pts_per_voxel;
+      for (size_t i = 0; i < drop; ++i) delete pts[i];
+      pts.erase(pts.begin(), pts.begin() + static_cast<std::ptrdiff_t>(drop));
+    }
+
+    if (pts.empty())
+    {
+      delete it->second;
+      it = feat_map.erase(it);
+    }
+    else
+    {
+      ++it;
+    }
+  }
+}
+
 void VIOManager::dumpDataForColmap()
 {
   static int cnt = 1;
@@ -1780,7 +1870,8 @@ void VIOManager::dumpDataForColmap()
   std::string image_path = std::string(ROOT_DIR) + "Log/Colmap/images/" + cnt_str + ".png";
   
   cv::Mat img_rgb_undistort;
-  pinhole_cam->undistortImage(img_rgb, img_rgb_undistort);
+  if (pinhole_cam != nullptr) pinhole_cam->undistortImage(img_rgb, img_rgb_undistort);
+  else img_rgb_undistort = img_rgb;
   cv::imwrite(image_path, img_rgb_undistort);
   
   Eigen::Quaterniond q(new_frame_->T_f_w_.rotation_matrix());
@@ -1797,9 +1888,13 @@ void VIOManager::dumpDataForColmap()
 
 void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &feat_map, double img_time)
 {
+  if (img.empty())
+  {
+    printf("[ VIO ] Empty Image!\n");
+    return;
+  }
   if (width != img.cols || height != img.rows)
   {
-    if (img.empty()) printf("[ VIO ] Empty Image!\n");
     cv::resize(img, img, cv::Size(img.cols * image_resize_factor, img.rows * image_resize_factor), 0, 0, cv::INTER_LINEAR);
   }
   img_rgb = img.clone();
@@ -1842,6 +1937,8 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unor
   double t7 = omp_get_wtime();
   
   if(colmap_output_en)  dumpDataForColmap();
+
+  pruneVisualMap(state->pos_end);
 
   frame_count++;
   ave_total = ave_total * (frame_count - 1) / frame_count + (t7 - t1 - (t5 - t4)) / frame_count;

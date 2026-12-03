@@ -22,6 +22,17 @@ elif [[ -f "${HOME}/.local/lib/liblivox_lidar_sdk_shared.so" ]]; then
   sdk_prefix="${HOME}/.local"
 fi
 
+# Drop stale per-package CMake build dirs when a package moved or was merged
+# (e.g. src/livox_ros_driver2 -> src/vendor/livox_ros_driver2).
+shopt -s nullglob
+for cache in build/*/CMakeCache.txt; do
+  src_dir="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${cache}")"
+  if [[ -n "${src_dir}" && ! -d "${src_dir}" ]]; then
+    rm -rf "$(dirname "${cache}")"
+  fi
+done
+shopt -u nullglob
+
 # The vendored livox_ros_driver2 is a plain committed colcon package under
 # src/vendor/ (ROS 2 integration is a recorded vendor patch), so a single
 # base path discovers everything; Orbbec carries COLCON_IGNORE because it is

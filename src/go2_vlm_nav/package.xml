@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>go2_vlm_nav</name>
+  <version>0.1.0</version>
+  <description>Gemma4 E4B high-level VLM navigation node, t_img horizontal-frame pose sync, visual metric grounding, deterministic L0-L3 safety gate, and dataset recorder for Unitree Go2.</description>
+  <maintainer email="dev@chaos.local">Chaos Robotics</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>chaos_agent</depend>
+  <depend>chaos_interfaces</depend>
+  <depend>chaos_skill</depend>
+  <depend>cv_bridge</depend>
+  <depend>eigen</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>nlohmann-json-dev</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>visualization_msgs</depend>
+  <depend>yaml-cpp</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>chaos_runtime</test_depend>
+  <test_depend>chaos_sdk</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

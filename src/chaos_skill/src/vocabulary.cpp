@@ -78,6 +78,13 @@ Vocabulary Vocabulary::from_json(const nlohmann::json & doc)
     if (entry.contains("any_entry_hub")) {
       def.any_entry_hub = entry["any_entry_hub"].get<bool>();
     }
+    if (entry.contains("allow_inflight_update")) {
+      if (!entry["allow_inflight_update"].is_boolean()) {
+        reject("skill_vocab.invalid",
+          "'allow_inflight_update' of skill '" + def.token + "' must be a boolean");
+      }
+      def.allow_inflight_update = entry["allow_inflight_update"].get<bool>();
+    }
     // The capability family is required: the vocabulary is the one place that
     // says which base function a token ends up calling.
     const auto capability_name = require_string(entry, "capability", "skill '" + def.token + "'");
@@ -131,6 +138,7 @@ nlohmann::json Vocabulary::planner_document() const
       // not be presented as if it needed one, and a skill that takes a lease
       // has to be planned around.
       {"any_entry_hub", def.any_entry_hub},
+      {"allow_inflight_update", def.allow_inflight_update},
       {"needs_lease", def.needs_lease},
       {"arguments_schema", def.arguments_schema},
     });

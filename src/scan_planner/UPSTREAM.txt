@@ -38,4 +38,32 @@ Changes made in this workspace (keep this list complete):
   checkDynamicFeasibility compares each axis (like checkFeasibility) against
   max * (1 + manager.feasibility_tolerance) + tolerance, the same enlarged
   bound the optimizer was given, instead of the vector norm against max +
-  tolerance.
+  tolerance. Enlarged the rebound A* node pool from 100x100x100 (5 m at
+  0.05 m resolution) to 200x200x100 (10 m, matching sliding_map_size) so
+  3.5 m horizon detours around long indoor walls do not overflow the pool,
+  and initialize rebound control points along global_data_.global_traj_
+  between last_progress_time_ and last_target_time_ (skipping
+  applyLinearZReference when the 3D global guide is active) so convex 3D
+  stair-top transitions are not cut underneath by a 2-point chord; also fix
+  unsigned size_t underflow / infinite resample loop in reboundReplan when
+  extending an expired local trajectory.
+- path_searching/dyn_a_star: when the linear search-plane z index is occupied
+  (e.g. across a convex stair-top landing knee), probe small vertical offsets
+  (+1..+5, -1..-2 voxels) so rebound A* can step over 3D stair crests instead
+  of failing on the upper floor slab.
+- plan_manage/launch/run.launch.py, simulator.launch.py: use_gpu defaults to
+  "true" automatically when an NVIDIA/Jetson GPU is present (/dev/nvhost-gpu,
+  /dev/nvidia0, or nvidia-smi), selecting opengl_render_node over
+  pcl_render_node while keeping CPU fallback on GPU-less hosts.
+- plan_manage/scan_replan_fsm: clamp EXEC_TRAJ no_replan_thresh_ to at least
+  0.25 m and complete/advance the goal in GEN_NEW_TRAJ/REPLAN_TRAJ when
+  within 0.2 m of end_pt_, avoiding the Close-to-goal replan loop when
+  planner_manager rejects plans shorter than 0.2 m (e.g. trunk z = -0.106
+  vs RViz goal z = 0.0). Also default 2D manual goals (z == 0) to the
+  current body_pose height odom_pos_.z so goals do not land inside ground
+  obstacle inflation when ground_height is 0, and nudge start_pt_ to the
+  nearest collision-free XY cell (up to 10 voxels) if gait sway places the
+  robot inside occupancy_buffer_inflate_, preventing permanent deadlock on
+  "First three control points are in obstacles". Also guard expired or
+  uninitialized local_data_.start_time_ in planFromCurrentTraj (REFERENCE_PATH
+  mode) and reset start_vel_ when reversing direction on a new /initial_path.

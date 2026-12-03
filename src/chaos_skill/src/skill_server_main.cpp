@@ -56,6 +56,11 @@ public:
     // Optional sensor streams the "observe" skill may read.
     declare_parameter("sensor_cloud_topic", std::string{});
     declare_parameter("sensor_imu_topic", std::string{});
+    // Optional external planner bridge topics for streaming `navigate_waypoint`.
+    declare_parameter("planner_goal_topic", std::string{});
+    declare_parameter("planner_cmd_vel_topic", std::string{});
+    declare_parameter("planner_pose_topic", std::string{});
+    declare_parameter("planner_cancel_topic", std::string{});
 
     const auto asset_id = get_parameter("asset_id").as_string();
     const auto vocab_json = get_parameter("vocabulary_json").as_string();
@@ -87,6 +92,10 @@ public:
       get_parameter("announcement_topic").as_string();
     port_options.cloud_topic = get_parameter("sensor_cloud_topic").as_string();
     port_options.imu_topic = get_parameter("sensor_imu_topic").as_string();
+    port_options.planner_goal_topic = get_parameter("planner_goal_topic").as_string();
+    port_options.planner_cmd_vel_topic = get_parameter("planner_cmd_vel_topic").as_string();
+    port_options.planner_pose_topic = get_parameter("planner_pose_topic").as_string();
+    port_options.planner_cancel_topic = get_parameter("planner_cancel_topic").as_string();
     ports_ = std::make_shared<chaos_skill::ServerPorts>(this, port_options);
 
     executor_ = std::make_unique<chaos_skill::Executor>(

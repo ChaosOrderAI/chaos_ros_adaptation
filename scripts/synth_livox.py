@@ -67,7 +67,7 @@ def room_scan(t: float, yaw_rate: float) -> np.ndarray:
                 t_hit = min(t_hit, (CEIL - SENSOR_Z) / dz)
             if not math.isfinite(t_hit) or t_hit <= 0 or t_hit > 30:
                 continue
-            x, y, z = dx * t_hit, dy * t_hit, SENSOR_Z + dz * t_hit
+            x, y, z = dx * t_hit, dy * t_hit, dz * t_hit
             pts.append((x, y, z, 120.0, 0, line, now))
     arr = np.zeros(len(pts), dtype=[
         ("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("intensity", "<f4"),

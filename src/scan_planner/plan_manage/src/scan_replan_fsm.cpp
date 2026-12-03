@@ -182,6 +182,9 @@ namespace scan_planner
       }
     }
 
+    if (navi_mode_ == NAVI_MODE::MANUAL_TARGET && std::abs(goal.pose.position.z) < 1e-4)
+      goal.pose.position.z = odom_pos_(2);
+
     bool success = false;
     end_pt_ << goal.pose.position.x, goal.pose.position.y, goal.pose.position.z;
     success = planner_manager_->planGlobalTraj(odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), end_pt_, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
@@ -595,6 +598,9 @@ namespace scan_planner
 
     case GEN_NEW_TRAJ:
     {
+      if ((end_pt_ - odom_pos_).norm() < 0.2 && completeGoalOrAdvanceWaypoint())
+        break;
+
       setStartStateFromOdomOrCurrentTraj();
 
       // Eigen::Vector3d rot_x = odom_orient_.toRotationMatrix().block(0, 0, 3, 1);
@@ -625,6 +631,8 @@ namespace scan_planner
 
     case REPLAN_TRAJ:
     {
+      if ((end_pt_ - odom_pos_).norm() < 0.2 && completeGoalOrAdvanceWaypoint())
+        break;
 
       if (planFromCurrentTraj())
       {
@@ -692,7 +700,7 @@ namespace scan_planner
         changeFSMExecState(WAIT_TARGET, "FSM");
         return;
       }
-      else if ((end_pt_ - pos).norm() < no_replan_thresh_)
+      else if ((end_pt_ - pos).norm() < std::max(no_replan_thresh_, 0.25))
       {
         // cout << "near end" << endl;
         return;
@@ -742,6 +750,31 @@ namespace scan_planner
     data_disp_pub_->publish(data_disp_);
   }
 
+  bool SCANReplanFSM::completeGoalOrAdvanceWaypoint()
+  {
+    if (isWaypointSequenceMode() && current_wp_ + 1 < (int)active_waypoints_.size())
+    {
+      current_wp_++;
+      if (planNextWaypoint())
+      {
+        changeFSMExecState(GEN_NEW_TRAJ, "FSM");
+        return true;
+      }
+      replan_fail_count_++;
+      changeFSMExecState(GEN_NEW_TRAJ, "FSM");
+      return true;
+    }
+    if (isWaypointSequenceMode())
+    {
+      active_waypoints_.clear();
+      current_wp_ = 0;
+    }
+    have_target_ = false;
+    replan_fail_count_ = 0;
+    changeFSMExecState(WAIT_TARGET, "FSM");
+    return true;
+  }
+
   void SCANReplanFSM::finishProcess()
   {
     if (replan_fail_count_ >= max_replan_fail_count_)
@@ -759,21 +792,39 @@ namespace scan_planner
   {
     LocalTrajData *info = &planner_manager_->local_data_;
     rclcpp::Time time_now = node_->now();
-    double t_cur = (time_now - info->start_time_).seconds();
-    t_cur = std::min(std::max(t_cur, 0.0), info->duration_);
+    const bool has_valid_traj = (info->duration_ > 1e-3 && info->start_time_.nanoseconds() > 0);
+    const double raw_elapsed = has_valid_traj ? (time_now - info->start_time_).seconds() : 0.0;
+    double t_cur = std::min(std::max(raw_elapsed, 0.0), info->duration_);
 
     //cout << "info->velocity_traj_=" << info->velocity_traj_.get_control_points() << endl;
 
     if (navi_mode_ == NAVI_MODE::REFERENCE_PATH)
     {
-      start_pt_ = info->position_traj_.evaluateDeBoorT(t_cur);
-      start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_cur);
-      start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_cur);
+      if (!has_valid_traj || raw_elapsed >= info->duration_ - 1e-2)
+      {
+        start_pt_ = odom_pos_;
+        start_vel_ = odom_vel_;
+        start_acc_.setZero();
+      }
+      else
+      {
+        start_pt_ = info->position_traj_.evaluateDeBoorT(t_cur);
+        start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_cur);
+        start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_cur);
+      }
 
-      bool success = callReboundReplan(false, false);
+      const Eigen::Vector2d to_goal = end_pt_.head<2>() - start_pt_.head<2>();
+      if (have_new_target_ && to_goal.norm() > 1e-3 && start_vel_.head<2>().dot(to_goal) < 0.0)
+      {
+        start_pt_ = odom_pos_;
+        start_vel_.setZero();
+        start_acc_.setZero();
+      }
+
+      bool success = callReboundReplan(true, false);
       if (!success)
       {
-        success = callReboundReplan(true, false);
+        success = callReboundReplan(false, false);
         if (!success)
         {
           success = callReboundReplan(true, true);
@@ -896,10 +947,44 @@ namespace scan_planner
     }
   }
 
+  void SCANReplanFSM::nudgeStartOutOfObstacle()
+  {
+    auto map = planner_manager_->grid_map_;
+    const double yaw = estimateYawFromSegment(start_pt_, local_target_pt_);
+    if (map->getInflateOccupancy(start_pt_, yaw) == 0)
+      return;
+
+    const double res = map->getResolution();
+    for (int r = 1; r <= 10; ++r)
+    {
+      const double radius = r * res;
+      const int samples = std::max(8, 8 * r);
+      for (int k = 0; k < samples; ++k)
+      {
+        const double ang = (2.0 * M_PI * k) / samples;
+        Eigen::Vector3d cand(start_pt_(0) + radius * std::cos(ang),
+                             start_pt_(1) + radius * std::sin(ang),
+                             start_pt_(2));
+        if (map->getInflateOccupancy(cand, estimateYawFromSegment(cand, local_target_pt_)) == 0)
+        {
+          RCLCPP_WARN_THROTTLE(
+              node_->get_logger(), *node_->get_clock(), 1000,
+              "Start [%.2f, %.2f, %.2f] is inside inflated obstacle; nudging to [%.2f, %.2f, %.2f]",
+              start_pt_(0), start_pt_(1), start_pt_(2), cand(0), cand(1), cand(2));
+          start_pt_ = cand;
+          start_vel_.setZero();
+          start_acc_.setZero();
+          return;
+        }
+      }
+    }
+  }
+
   bool SCANReplanFSM::callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj)
   {
 
     getLocalTarget();
+    nudgeStartOutOfObstacle();
 
     bool plan_success =
         planner_manager_->reboundReplan(start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_, (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj);
@@ -1108,6 +1193,8 @@ namespace scan_planner
                              "Local target is in collision and no nearby free target was found");
       }
     }
+
+    planner_manager_->global_data_.last_target_time_ = target_t;
 
     const double braking_distance = max_acc > 1e-6
         ? (max_vel * max_vel) / (2.0 * max_acc)

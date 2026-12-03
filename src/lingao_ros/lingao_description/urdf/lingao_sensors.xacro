@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<robot name="lingao_sensors" xmlns:xacro="http://ros.org/wiki/xacro">
+  <xacro:include filename="$(find lingao_description)/urdf/MiniUGV-10A.xacro"/>
+
+  <xacro:arg name="imu_mount_xyz" default="0.14 0 0.24"/>
+  <xacro:arg name="imu_mount_rpy" default="0 0.436 0"/>
+  <xacro:arg name="camera_mount_xyz" default="0.16 0 0.15"/>
+  <xacro:arg name="camera_mount_rpy" default="0 0 0"/>
+
+  <!-- Mid-360 built-in IMU mount on Lingao chassis -->
+  <link name="imu_link"/>
+  <joint name="base_to_imu" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="$(arg imu_mount_xyz)" rpy="$(arg imu_mount_rpy)"/>
+  </joint>
+
+  <!-- Factory Mid-360 IMU-to-LiDAR offset (matches fast_livo2 lingao_mid360.yaml extrinsic_T) -->
+  <link name="livox_frame"/>
+  <joint name="imu_to_livox" type="fixed">
+    <parent link="imu_link"/>
+    <child link="livox_frame"/>
+    <origin xyz="-0.011 -0.02329 0.04412" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Front Hikrobot camera mount on Lingao chassis -->
+  <link name="camera_front"/>
+  <joint name="base_to_camera_front" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_front"/>
+    <origin xyz="$(arg camera_mount_xyz)" rpy="$(arg camera_mount_rpy)"/>
+  </joint>
+</robot>
