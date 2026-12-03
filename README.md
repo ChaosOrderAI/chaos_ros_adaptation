@@ -56,9 +56,10 @@ source /opt/ros/jazzy/setup.bash
 ./scripts/build_slam.sh
 
 # 或手动:全新构建目录 build-<tag> / install-<tag> / log-<tag>
-# 树内的 Livox vendor 在 chaos_sensors 包目录里，colcon 不会下钻包目录，
-# 所以它的目录要作为第二个 base path；Orbbec 是独立工作区，不能进主构建
-colcon --log-base log build --base-paths src src/chaos_sensors/vendor/livox_ros_driver2 \
+# vendor 驱动与框架包并列在 src/vendor/ 下，colcon 递归自然发现；
+# 无 Livox SDK 的机器加 --packages-skip livox_ros_driver2;
+# Orbbec 带 COLCON_IGNORE，是独立工作区，不会进主构建
+colcon --log-base log build --base-paths src \
   --build-base build --install-base install \
   --cmake-args -DCMAKE_BUILD_TYPE=Release
 
@@ -102,13 +103,14 @@ src/
   chaos_bt/           BehaviorTree.CPP 节点：导航、起飞、降落的适配器
   chaos_mqtt/         一个 ROS 包，统一构建与安装原生 C++ 网关和 Rust 传输
     transport/        完整 Rust 传输源码及 Cargo 锁文件（导入的第三方实现，不在本轮修改范围）
-  chaos_sensors/      模拟传感器、数据新鲜度诊断与传感器目录
+  chaos_sensors/      传感器统一包：采集、同步板/触发配对、模拟流、健康诊断与设备目录
   chaos_data/         原生 rosbag2 采集、时间质量门控、审计与离线训练数据导出
   chaos_sim/          可选 MuJoCo Go2 / T2 物理仿真；点云/3DGS 几何代理、独立关节控制与标准 ROS 观测
   chaos_benchmarks/   领域微基准（非生产入口，不参与运行）
-chaos_sensors/vendor/
-  livox_ros_driver2/  树内固定版本（MIT）
-  orbbec/             固定版本的官方相机驱动，独立工作区构建
+  vendor/             第三方传感器驱动、固定清单与补丁（manifest.yaml 为真源）
+    livox_ros_driver2/  树内固定版本（MIT），colcon 递归自然发现
+    orbbec/             固定版本的官方相机驱动，独立工作区构建
+    patches/            各驱动的本地改动补丁，update_vendor 时重放
 ```
 
 `models/<model>/<version>/model.yaml` 保存型号、能力上限、运动限制、资源路径和后端；`config/*.yaml` 保存设备 ID、host、namespace、mode 以及实例覆盖。配置中的相对路径以声明它的文件为基准；`package://包名/路径` 从已安装的 ROS 包读取资源，适合 `/etc/chaos` 下的设备配置。模型资源会随包安装，通过可选的 `description` 配置导入 URDF/Xacro 并启动模型发布器；控制器仍需按机器人能力单独接入。

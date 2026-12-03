@@ -12,8 +12,8 @@ import sys
 
 import yaml
 
-PACKAGE_ROOT = pathlib.Path(__file__).resolve().parents[1]
-MANIFEST = PACKAGE_ROOT / 'vendor' / 'manifest.yaml'
+VENDOR_ROOT = pathlib.Path(__file__).resolve().parents[1]
+MANIFEST = VENDOR_ROOT / 'manifest.yaml'
 
 
 def run(cmd):
@@ -21,18 +21,18 @@ def run(cmd):
 
 
 def git_root():
-    result = run(['git', '-C', str(PACKAGE_ROOT), 'rev-parse', '--show-toplevel'])
+    result = run(['git', '-C', str(VENDOR_ROOT), 'rev-parse', '--show-toplevel'])
     return pathlib.Path(result.stdout.strip()) if result.returncode == 0 else None
 
 
 def check_in_tree(name, spec, root, failures):
-    path = PACKAGE_ROOT / spec['path']
+    path = VENDOR_ROOT / spec['path']
     if not path.is_dir():
         failures.append(f'{name}: missing tree at {spec["path"]}')
         return
     provenance = path / 'VENDORED.json'
     if not provenance.is_file():
-        failures.append(f'{name}: missing {provenance.relative_to(PACKAGE_ROOT)}')
+        failures.append(f'{name}: missing {provenance.relative_to(VENDOR_ROOT)}')
     else:
         data = json.loads(provenance.read_text())
         if data.get('ref') != spec['ref']:
@@ -59,7 +59,7 @@ def check_apt(name, spec, failures):
 
 
 def check_pinned_import(name, spec, failures, warnings):
-    path = PACKAGE_ROOT / spec['path']
+    path = VENDOR_ROOT / spec['path']
     if not (path / '.git').exists():
         warnings.append(
             f'{name}: source not imported at {spec["path"]} '

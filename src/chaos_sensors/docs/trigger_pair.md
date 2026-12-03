@@ -1,4 +1,4 @@
-# chaos_camera_trigger
+# trigger_pair_node (chaos_sensors)
 
 Stamp externally triggered camera frames with the sync board's trigger time.
 

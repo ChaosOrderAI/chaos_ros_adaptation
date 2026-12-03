@@ -19,6 +19,8 @@
   <depend>cv_bridge</depend>
   <depend>image_transport</depend>
   <depend>libopencv-dev</depend>
+  <!-- thermal_fusion.launch.py starts chaos_sensors/at600_split_node -->
+  <exec_depend>chaos_sensors</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

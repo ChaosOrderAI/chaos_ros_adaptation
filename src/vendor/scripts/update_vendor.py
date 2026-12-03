@@ -7,7 +7,7 @@
 Only ``mode: in-tree`` drivers can be updated automatically. apt drivers are
 upgraded through the system package manager and pinned in the manifest;
 pinned-import drivers are re-imported with ``vcs import`` inside their own
-workspace (see vendor/orbbec/README.md).
+workspace (see orbbec/README.md).
 """
 import argparse
 import io
@@ -22,9 +22,9 @@ import urllib.request
 
 import yaml
 
-PACKAGE_ROOT = pathlib.Path(__file__).resolve().parents[1]
-MANIFEST = PACKAGE_ROOT / 'vendor' / 'manifest.yaml'
-PATCH_ROOT = PACKAGE_ROOT / 'vendor' / 'patches'
+VENDOR_ROOT = pathlib.Path(__file__).resolve().parents[1]
+MANIFEST = VENDOR_ROOT / 'manifest.yaml'
+PATCH_ROOT = VENDOR_ROOT / 'patches'
 
 
 def github_archive(upstream, ref):
@@ -44,7 +44,7 @@ def fetch_archive(url):
 
 def replace_tree(archive, destination):
     temp = pathlib.Path(tempfile.mkdtemp(prefix='chaos-vendor-'))
-    archive.extractall(temp)
+    archive.extractall(temp, filter='data')
     entries = list(temp.iterdir())
     if len(entries) != 1 or not entries[0].is_dir():
         raise SystemExit(f'unexpected archive layout in {temp}')
@@ -106,18 +106,27 @@ def do_update(name, ref):
         raise SystemExit(
             f'{name} is mode {spec.get("mode")}; update it through the package manager '
             f'or its own workspace, then pin the new version in the manifest')
-    destination = PACKAGE_ROOT / spec['path']
+    destination = VENDOR_ROOT / spec['path']
     if not destination.is_dir():
         raise SystemExit(f'missing tree at {spec["path"]}')
     archive = fetch_archive(github_archive(spec['upstream'], ref))
     replace_tree(archive, destination)
     ok = apply_patches(name, destination, spec.get('patches', []))
+    if not ok:
+        # Do not record provenance or bump the manifest: the tree is in a
+        # half-patched state and must not be labeled as the new ref. Restore
+        # guidance: the pre-update tree is still at destination '.prev'.
+        print('provenance and manifest left untouched; fix the patches, '
+              'then re-run, or restore the .prev tree to abort the update')
+        return 1
     record_provenance(destination, name, spec, ref)
     update_manifest_ref(name, ref)
+    backup = destination.with_name(destination.name + '.prev')
+    shutil.rmtree(backup, ignore_errors=True)
     print('next steps:')
     print(f'  colcon build --symlink-install --packages-select {name}')
     print('  run the sensor smoke tests, then git add -A and review the diff')
-    return 0 if ok else 1
+    return 0
 
 
 def main():
@@ -127,7 +136,7 @@ def main():
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     if args.check or not args.name:
-        return subprocess.call([sys.executable, str(PACKAGE_ROOT / 'scripts' / 'check_vendor.py')])
+        return subprocess.call([sys.executable, str(VENDOR_ROOT / 'scripts' / 'check_vendor.py')])
     if not args.ref:
         raise SystemExit('--ref is required to update a driver')
     return do_update(args.name, args.ref)

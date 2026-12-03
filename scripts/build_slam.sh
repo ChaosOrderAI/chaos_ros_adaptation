@@ -15,15 +15,6 @@ set +u
 source /opt/ros/jazzy/setup.bash
 set -u
 
-livox="src/chaos_sensors/vendor/livox_ros_driver2"
-if [[ -d "${livox}" ]]; then
-  # livox_ros_driver2 ships package_ROS1.xml / package_ROS2.xml side by side;
-  # colcon needs a plain package.xml, so materialize the ROS 2 one.
-  cp -f "${livox}/package_ROS2.xml" "${livox}/package.xml"
-  rm -rf "${livox}/launch"
-  cp -a "${livox}/launch_ROS2" "${livox}/launch"
-fi
-
 sdk_prefix=""
 if [[ -f /usr/local/lib/liblivox_lidar_sdk_shared.so ]] || ldconfig -p 2>/dev/null | grep -q 'liblivox_lidar_sdk_shared\.so'; then
   sdk_prefix="/usr/local"
@@ -31,11 +22,11 @@ elif [[ -f "${HOME}/.local/lib/liblivox_lidar_sdk_shared.so" ]]; then
   sdk_prefix="${HOME}/.local"
 fi
 
-# The in-tree Livox vendor lives inside the chaos_sensors package tree;
-# colcon does not descend into a package directory, so its own directory is an
-# explicit second base path. Other vendor trees (Orbbec) are separate
-# workspaces and must not leak into the main build.
-build_args=(--base-paths src src/chaos_sensors/vendor/livox_ros_driver2 --build-base build --install-base install)
+# The vendored livox_ros_driver2 is a plain committed colcon package under
+# src/vendor/ (ROS 2 integration is a recorded vendor patch), so a single
+# base path discovers everything; Orbbec carries COLCON_IGNORE because it is
+# a separate workspace.
+build_args=(--base-paths src --build-base build --install-base install)
 cmake_args=(-DCMAKE_BUILD_TYPE=Release)
 
 if [[ -n "${sdk_prefix}" ]]; then

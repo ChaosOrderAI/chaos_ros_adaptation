@@ -1,4 +1,4 @@
-# chaos_time_sync
+# time_sync_node (chaos_sensors)
 
 Host-side client for the InfiniteSense **SimpleSensorSync V4** board, speaking
 the board's own JSON protocol over UDP. It deliberately does **not** vendor the
@@ -32,8 +32,8 @@ recent `CAM_n` trigger, not to when its buffer happened to arrive.
 ## Run
 
 ```bash
-# board on a dedicated subnet, e.g. host 192.168.10.10, board 192.168.123.188
-ros2 launch chaos_time_sync time_sync.launch.py board_ip:=192.168.123.188
+# board on a dedicated subnet, e.g. host 192.168.123.10, board 192.168.123.188
+ros2 launch chaos_sensors time_sync.launch.py board_ip:=192.168.123.188
 ```
 
 Ethernet caveats from the vendor docs:

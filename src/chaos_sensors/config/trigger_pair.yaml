@@ -1,7 +1,7 @@
 trigger_pair:
   ros__parameters:
     # Inputs
-    trigger_topic: board/trigger          # chaos_interfaces/BoardTrigger from chaos_time_sync
+    trigger_topic: board/trigger          # chaos_interfaces/BoardTrigger from chaos_time_sync_node
     image_topic: image_raw                # whatever the camera driver publishes
     camera_info_topic: camera_info
     publish_camera_info: true             # false when the driver publishes no CameraInfo

@@ -55,6 +55,6 @@ sensors:
     streams: [color/image_raw, color/camera_info, depth/image_raw, depth/camera_info, gyro_accel/sample]
     time_sync: {source: device_timestamp, clock_domain: device}
     wiring: >-
-      USB; built from the pinned OrbbecSDK_ROS2 tree via vendor/orbbec/build-orbbec.sh
+      USB; built from the pinned OrbbecSDK_ROS2 tree via src/vendor/orbbec/build-orbbec.sh
       (independent workspace, INSTALL_UDEV_RULES=OFF).
     example: src/chaos_assets/config/orbbec_gemini335.example.yaml

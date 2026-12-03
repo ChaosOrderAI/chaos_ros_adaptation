@@ -7,21 +7,22 @@ schema_version: 1
 drivers:
   livox_ros_driver2:
     mode: in-tree
-    path: vendor/livox_ros_driver2
+    path: livox_ros_driver2
     upstream: https://github.com/Livox-SDK/livox_ros_driver2.git
     ref: 21445540f0d100dc86a7e6df312dd70bbdb4afdf
     license: MIT
     build_packages: [livox_ros_driver2]
     requires: Livox-SDK2 (optional; scripts/build_slam.sh skips the driver when absent)
-    patches: []
+    patches:
+      - 0001-ros2-packaging.patch
 
   orbbec_camera:
     mode: pinned-import
-    path: vendor/orbbec/src/OrbbecSDK_ROS2
+    path: orbbec/src/OrbbecSDK_ROS2
     upstream: https://github.com/orbbec/OrbbecSDK_ROS2.git
     ref: 296156521b60bdf813cb94c46cbb55562bbdc453
     license: Apache-2.0 (wrapper) + Orbbec SDK terms, see upstream LICENSE/NOTICE
-    build: vendor/orbbec/build-orbbec.sh
+    build: orbbec/build-orbbec.sh
     sdk:
       mode: download
       note: SDK binaries ship inside the pinned upstream tree; they are not committed here.

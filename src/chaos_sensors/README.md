@@ -21,22 +21,25 @@ chaos_sensors/
 ├── config/                    per-node parameter defaults
 ├── launch/                    time_sync.launch.py, trigger_pair.launch.py
 ├── docs/                      time_sync.md, trigger_pair.md (protocol, wiring, diagnostics)
-├── vendor/                    third-party drivers, each its own colcon package (see vendor/README.md)
 └── catalog/                   one entry per supported sensor model (see catalog/sensors.yaml)
+
+../vendor/                     third-party drivers, sibling of this package (see ../vendor/README.md)
 ```
 
 ## Maintenance rules
 
 - **Our acquisition code lives here.** A new first-party sensor node is a new
   executable in this package, not a new top-level package.
-- **Third-party drivers stay separate packages under `vendor/`.** They keep
-  their own `package.xml`, LICENSE and upstream history; this package pulls
-  them in with `exec_depend` so `ros2 pkg` and the bringup see one entry
-  point. `vendor/manifest.yaml` pins URL + commit + license + local patches.
-- **Updates are manifest-driven.** `scripts/update_vendor.py <name>` fetches the
-  pinned revision, re-applies local patches, rebuilds that driver and runs its
-  tests. `scripts/check_vendor.py` verifies every vendored tree matches the
-  manifest before a commit.
+- **Third-party drivers stay separate packages under `../vendor/`.** They keep
+  their own `package.xml`, LICENSE and upstream history. They live outside any
+  package directory so a plain recursive `colcon build` discovers them
+  naturally — nesting them inside this package forced a second `--base-paths`
+  hack and made standard builds silently skip the lidar driver.
+  `../vendor/manifest.yaml` pins URL + commit + license + local patches.
+- **Updates are manifest-driven.** `../vendor/scripts/update_vendor.py <name>`
+  fetches the pinned revision, re-applies local patches, rebuilds that driver
+  and runs its tests. `../vendor/scripts/check_vendor.py` verifies every
+  vendored tree matches the manifest before a commit.
 - **The catalog is the device table.** `catalog/sensors.yaml` names every
   supported model, its driver (ours or vendored/apt), the stream contract and
   the `time_sync` defaults. Adding a sensor is a catalog entry plus, when
