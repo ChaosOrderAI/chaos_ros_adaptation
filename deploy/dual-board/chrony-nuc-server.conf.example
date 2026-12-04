@@ -1,0 +1,10 @@
+# Intel NUC chrony server fragment for dual-board dedicated ETH link (10.42.0.1/24).
+# Only needed if you enable cross-board ROS 2 nodes (ROS_DDS_MODE=dual).
+# Install on NUC:
+#   sudo cp deploy/dual-board/chrony-nuc-server.conf.example /etc/chrony/conf.d/chaos-dual-nuc.conf
+#   sudo systemctl restart chrony
+#
+# Allows Orin NX (10.42.0.2) to synchronize its system clock to NUC over the dedicated ETH port.
+allow 10.42.0.0/24
+# Serve NUC local clock as fallback when robot operates offline without upstream NTP.
+local stratum 10

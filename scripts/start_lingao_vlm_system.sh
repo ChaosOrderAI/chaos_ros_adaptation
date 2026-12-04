@@ -1,26 +1,65 @@
 #!/usr/bin/env bash
 # Unified launcher for Lingao UGV + FAST-LIVO2 (360° Mid-360 + Hikrobot RGB) +
-# Go2/Lingao SLAM Backend + SCAN-Planner + Onboard Gemma4 E4B (:8081) + WebGL UI (:8080).
+# Go2/Lingao SLAM Backend + SCAN-Planner + Gemma4 E4B (local or remote Orin NX) + WebGL UI (:8080).
+#
+# Single-board usage (default, starts local Gemma4 on 127.0.0.1:8081):
+#   ./scripts/start_lingao_vlm_system.sh
+#
+# Dual-board usage on Intel NUC (Orin NX serves Gemma4 on dedicated ETH static DHCP 10.42.0.2:8081):
+#   VLM_ENDPOINT=http://10.42.0.2:8081 ./scripts/start_lingao_vlm_system.sh
+#   # Optional: also enable cross-board ROS 2 unicast DDS on dedicated ETH port:
+#   ROS_DDS_MODE=dual BRIDGE_IFACE=enp2s0 VLM_ENDPOINT=http://10.42.0.2:8081 ./scripts/start_lingao_vlm_system.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${root}"
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: [ENV_VARS] ./scripts/start_lingao_vlm_system.sh
+
+Environment variables:
+  VLM_PORT            Local Gemma4 port when VLM_ENDPOINT is unset (default: 8081)
+  VLM_ENDPOINT        OpenAI-compatible VLM URL (default: http://127.0.0.1:${VLM_PORT})
+                      When pointing to a remote IP (e.g. http://10.42.0.2:8081),
+                      local llama-server launch is skipped and /health is probed instead.
+  VLM_MODEL           Model alias passed to vlm_nav.launch.py (default: gemma-4-e4b)
+  REQUIRE_REMOTE_VLM  true|false (default: false) - abort if remote VLM /health check fails
+  DECISION_RATE_HZ    VLM planning rate in Hz (default: 1.0)
+  WEB_PORT            WebGL UI port (default: 8080)
+  ENABLE_WEB_UI       true|false (default: true)
+  ROS_DDS_MODE        local|dual (default: local -> DDS locked to lo)
+  BRIDGE_IFACE        Required only when ROS_DDS_MODE=dual (dedicated ETH port to Orin)
+  NUC_IP / ORIN_IP    Unicast DDS peers when ROS_DDS_MODE=dual (defaults: 10.42.0.1 / 10.42.0.2)
+EOF
+  exit 0
+fi
 
 set +u
 source /opt/ros/jazzy/setup.bash
 source "${root}/install/local_setup.bash"
 set -u
 
-# Force all ROS 2 DDS traffic strictly onto loopback (`lo`) with up to 64 local participants
-# so 192.168.123.0/24 sensor NICs never carry DDS discovery/data traffic.
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-87}"
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/></Interfaces></General><Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>64</MaxAutoParticipantIndex></Discovery></Domain></CycloneDDS>'
-
 WEB_PORT="${WEB_PORT:-8080}"
+ENABLE_WEB_UI="${ENABLE_WEB_UI:-true}"
 VLM_PORT="${VLM_PORT:-8081}"
+VLM_ENDPOINT="${VLM_ENDPOINT:-http://127.0.0.1:${VLM_PORT}}"
+VLM_ENDPOINT="${VLM_ENDPOINT%/}"
+VLM_MODEL="${VLM_MODEL:-gemma-4-e4b}"
+REQUIRE_REMOTE_VLM="${REQUIRE_REMOTE_VLM:-false}"
 DECISION_RATE_HZ="${DECISION_RATE_HZ:-1.0}"
+
+# Configure ROS 2 DDS transport (defaults to strict `lo` isolation so 192.168.123.0/24
+# sensor NICs never carry DDS discovery/data traffic).
+export ROS_DDS_MODE="${ROS_DDS_MODE:-local}"
+export VLM_ENDPOINT
+# shellcheck disable=SC1091
+source "${root}/scripts/dual_board_env.sh"
+
+is_local_vlm=false
+if [[ "${VLM_ENDPOINT}" =~ ^https?://(127\.0\.0\.1|localhost)(:[0-9]+)?$ ]]; then
+  is_local_vlm=true
+fi
 
 pids=()
 livo_pid=""
@@ -41,20 +80,39 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-if ! ss -lnt | grep -q ":${VLM_PORT}\\b"; then
-  echo "[lingao_vlm_system] 1/9 Starting quantized Gemma4 E4B llama-server (:${VLM_PORT})..."
-  PORT="${VLM_PORT}" "${root}/scripts/start_gemma4_orin_server.sh" &
-  pids+=("$!")
+if [[ "${is_local_vlm}" == "true" ]]; then
+  if ! ss -lnt | grep -q ":${VLM_PORT}\\b"; then
+    echo "[lingao_vlm_system] 1/9 Starting local quantized Gemma4 E4B llama-server (:${VLM_PORT})..."
+    PORT="${VLM_PORT}" "${root}/scripts/start_gemma4_orin_server.sh" &
+    pids+=("$!")
+  else
+    echo "[lingao_vlm_system] 1/9 Reusing existing local Gemma4 server on :${VLM_PORT}"
+  fi
 else
-  echo "[lingao_vlm_system] 1/9 Reusing existing Gemma4 server on :${VLM_PORT}"
+  echo "[lingao_vlm_system] 1/9 Using remote Gemma4 VLM endpoint: ${VLM_ENDPOINT} (skipping local llama-server)"
+  if command -v curl >/dev/null 2>&1; then
+    if curl --noproxy '*' -sf --max-time 3 "${VLM_ENDPOINT}/health" >/dev/null 2>&1; then
+      echo "[lingao_vlm_system]     Remote VLM health check OK (${VLM_ENDPOINT}/health)."
+    else
+      if [[ "${REQUIRE_REMOTE_VLM}" == "true" ]]; then
+        echo "[lingao_vlm_system] ERROR: Remote VLM unreachable at ${VLM_ENDPOINT}/health (REQUIRE_REMOTE_VLM=true)." >&2
+        exit 1
+      fi
+      echo "[lingao_vlm_system] WARN: Remote VLM not yet responding at ${VLM_ENDPOINT}/health; continuing startup." >&2
+    fi
+  fi
 fi
 
-if ! ss -lnt | grep -q ":${WEB_PORT}\\b"; then
-  echo "[lingao_vlm_system] 2/9 Starting WebGL 3D & VLM UI (:${WEB_PORT})..."
-  "${root}/scripts/run_semantic_web.sh" --port "${WEB_PORT}" --no-online-3d &
-  pids+=("$!")
+if [[ "${ENABLE_WEB_UI}" == "true" ]]; then
+  if ! ss -lnt | grep -q ":${WEB_PORT}\\b"; then
+    echo "[lingao_vlm_system] 2/9 Starting WebGL 3D & VLM UI (:${WEB_PORT})..."
+    "${root}/scripts/run_semantic_web.sh" --port "${WEB_PORT}" --no-online-3d &
+    pids+=("$!")
+  else
+    echo "[lingao_vlm_system] 2/9 Reusing existing Web UI on :${WEB_PORT}"
+  fi
 else
-  echo "[lingao_vlm_system] 2/9 Reusing existing Web UI on :${WEB_PORT}"
+  echo "[lingao_vlm_system] 2/9 WebGL UI disabled (ENABLE_WEB_UI=false)."
 fi
 
 urdf_xml="$(xacro "${root}/src/lingao_ros/lingao_description/urdf/lingao_sensors.xacro")"
@@ -134,9 +192,10 @@ ros2 run scan_planner closed_loop_controller --ros-args \
   -r cmd_vel:=/cmd_vel &
 pids+=("$!")
 
-echo "[lingao_vlm_system] 8/9 Starting go2_vlm_nav + chaos_skill_server..."
+echo "[lingao_vlm_system] 8/9 Starting go2_vlm_nav + chaos_skill_server (endpoint=${VLM_ENDPOINT}, model=${VLM_MODEL})..."
 ros2 launch go2_vlm_nav vlm_nav.launch.py \
-  "vlm_endpoint:=http://127.0.0.1:${VLM_PORT}" \
+  "vlm_endpoint:=${VLM_ENDPOINT}" \
+  "vlm_model:=${VLM_MODEL}" \
   "decision_rate_hz:=${DECISION_RATE_HZ}" \
   publish_direct_goal:=true &
 pids+=("$!")

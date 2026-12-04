@@ -1,0 +1,37 @@
+# Dedicated Jetson Orin NX Gemma4 E4B VLM service (dual-board ETH deployment).
+# Install on Orin NX:
+#   sudo cp deploy/dual-board/gemma4-vlm.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now gemma4-vlm.service
+#   sudo journalctl -u gemma4-vlm.service -f
+[Unit]
+Description=Gemma4 E4B Multimodal VLM Server (Dedicated Orin NX over ETH)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nvidia
+Group=nvidia
+WorkingDirectory=/home/nvidia/chaos_ros_adaptation
+
+Environment=DEDICATED_VLM=true
+Environment=HOST=0.0.0.0
+Environment=PORT=8081
+Environment=MODEL_ALIAS=gemma-4-e4b
+Environment=MODEL_GGUF=/home/nvidia/models/gemma4/gemma-4-E4B-it-Q4_0.gguf
+Environment=MMPROJ_GGUF=/home/nvidia/models/gemma4/mmproj-gemma-4-E4B-it-Q8_0.gguf
+Environment=CTX_SIZE=2048
+Environment=IMAGE_MAX_TOKENS=256
+Environment=MEM_MAX=12000M
+
+# Hard OOM guard without swap thrashing on Jetson unified memory.
+MemoryMax=12G
+MemorySwapMax=0
+
+ExecStart=/home/nvidia/chaos_ros_adaptation/scripts/start_gemma4_orin_server.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

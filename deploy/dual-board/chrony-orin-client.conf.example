@@ -1,0 +1,8 @@
+# Jetson Orin NX chrony client fragment for dual-board dedicated ETH link.
+# Only needed if you enable cross-board ROS 2 nodes (ROS_DDS_MODE=dual).
+# Install on Orin NX:
+#   sudo cp deploy/dual-board/chrony-orin-client.conf.example /etc/chrony/conf.d/chaos-dual-orin.conf
+#   sudo systemctl restart chrony
+#   chronyc tracking
+server 10.42.0.1 iburst minpoll 4 maxpoll 6 prefer
+makestep 1.0 3

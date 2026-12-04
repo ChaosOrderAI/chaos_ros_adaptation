@@ -1,0 +1,32 @@
+<!--
+  CycloneDDS unicast configuration for optional cross-board ROS 2 over the
+  dedicated NUC <-> Orin NX Ethernet link (Static-IP DHCP 10.42.0.1 <-> 10.42.0.2).
+
+  Replace REPLACE_WITH_BRIDGE_IFACE with the dedicated ETH interface name on
+  each host (e.g. enp2s0 on NUC, eth0 on Orin NX).
+  NEVER point this at the 192.168.123.0/24 sensor network interface!
+
+  Usage:
+    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    export ROS_DOMAIN_ID=87
+    export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+    export CYCLONEDDS_URI=file:///etc/chaos/cyclonedds-dual-unicast.xml
+-->
+<CycloneDDS>
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="REPLACE_WITH_BRIDGE_IFACE"/>
+      </Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>64</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer address="10.42.0.1"/>
+        <Peer address="10.42.0.2"/>
+      </Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>
